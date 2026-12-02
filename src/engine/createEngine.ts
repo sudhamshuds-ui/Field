@@ -1,0 +1,864 @@
+import {
+  ClampToEdgeWrapping,
+  DataTexture,
+  GLSL3,
+  FloatType,
+  LinearFilter,
+  Mesh,
+  NoColorSpace,
+  OrthographicCamera,
+  PlaneGeometry,
+  RGBAFormat,
+  Scene,
+  ShaderMaterial,
+  UnsignedByteType,
+  Vector2,
+  Vector3,
+  Texture,
+  VideoTexture,
+  WebGLRenderer,
+  WebGLRenderTarget,
+  NoToneMapping,
+  type Texture as TextureType,
+  type TextureDataType,
+} from 'three'
+import { colorToRgb } from '../lib/color.ts'
+import { download, stamp } from '../lib/download.ts'
+import { PALETTES, paletteStops, type Params } from '../params.ts'
+import { srgbToOklab } from '../lib/color.ts'
+import { GlyphAtlas, SLOT_COUNT, SYMBOL_BASE, SYMBOL_COUNT } from './glyphAtlas.ts'
+import { DISPLAY_FRAG, PRESENCE_FRAG, SIM_FRAG, VERT, WARP_FRAG } from './shaders.ts'
+
+export type Engine = {
+  canvas: HTMLCanvasElement
+  readonly recording: boolean
+  dispose: () => void
+  setMedia: (file: File) => Promise<void>
+  clearMedia: () => void
+  clearFluid: () => void
+  snapshot: (width: number, height: number) => Promise<Blob>
+  startRecording: (
+    width: number,
+    height: number,
+    seconds: number,
+    onTick: (secondsLeft: number) => void,
+  ) => Promise<void>
+  stopRecording: () => void
+  setFpsListener: (fn: (fps: number) => void) => void
+}
+
+export function exportSize(preset: Params['exportPreset'], canvas: HTMLCanvasElement): { w: number; h: number } {
+  if (preset === '1920x1080') return { w: 1920, h: 1080 }
+  if (preset === '1080x1920') return { w: 1080, h: 1920 }
+  if (preset === '1080x1080') return { w: 1080, h: 1080 }
+  if (preset === '1280x720') return { w: 1280, h: 720 }
+  return { w: Math.max(2, canvas.width), h: Math.max(2, canvas.height) }
+}
+
+export function createEngine(canvas: HTMLCanvasElement, params: Params): Engine {
+  const renderer = new WebGLRenderer({
+    canvas,
+    antialias: false,
+    alpha: false,
+    powerPreference: 'high-performance',
+    preserveDrawingBuffer: true,
+    stencil: false,
+  })
+  const gl = renderer.getContext() as WebGL2RenderingContext
+  if (!gl) throw new Error('WebGL is not available in this browser.')
+  renderer.setClearColor(0x000000, 1)
+  renderer.toneMapping = NoToneMapping
+  renderer.debug.onShaderError = (_context, _program, vertexShader, fragmentShader) => {
+    const vs = _context.getShaderInfoLog(vertexShader)
+    const fs = _context.getShaderInfoLog(fragmentShader)
+    console.error('Shader error', vs, fs)
+  }
+
+  const simType = gl.getExtension('EXT_color_buffer_float') ? FloatType : UnsignedByteType
+  const camera = new OrthographicCamera(-1, 1, 1, -1, 0, 1)
+  const geometry = new PlaneGeometry(2, 2)
+
+  const simUniforms = {
+    uState: { value: null as TextureType | null },
+    uTexel: { value: new Vector2(1 / 480, 1 / 270) },
+    uResolution: { value: new Vector2(480, 270) },
+    uPointer: { value: new Vector2(0.5, 0.5) },
+    uRadius: { value: 0.02 },
+    uColorImpulse: { value: 0 },
+    uActive: { value: 0 },
+    uDt: { value: 1 / 120 },
+    uC2: { value: 40000 },
+    uDamp: { value: 3.2 },
+    uBlur: { value: 0.045 },
+    uVel: { value: new Vector2() },
+    uTime: { value: 0 },
+  }
+  const simMat = new ShaderMaterial({
+    glslVersion: GLSL3,
+    vertexShader: VERT,
+    fragmentShader: SIM_FRAG,
+    uniforms: simUniforms,
+    depthTest: false,
+    depthWrite: false,
+    toneMapped: false,
+    precision: 'highp',
+  })
+  const simScene = new Scene()
+  simScene.add(new Mesh(geometry, simMat))
+
+  const warpUniforms = {
+    uState: { value: null as TextureType | null },
+    uFluid: { value: null as TextureType | null },
+    uDt: { value: 1 / 60 },
+  }
+  const warpMat = new ShaderMaterial({
+    glslVersion: GLSL3,
+    vertexShader: VERT,
+    fragmentShader: WARP_FRAG,
+    uniforms: warpUniforms,
+    depthTest: false,
+    depthWrite: false,
+    toneMapped: false,
+    precision: 'highp',
+  })
+  const warpScene = new Scene()
+  warpScene.add(new Mesh(geometry, warpMat))
+
+  const presUniforms = {
+    uPresence: { value: null as TextureType | null },
+    uFluid: { value: null as TextureType | null },
+    uPointer: { value: new Vector2(0.5, 0.5) },
+    uResolution: { value: new Vector2(1, 1) },
+    uTexel: { value: new Vector2(1 / 480, 1 / 270) },
+    uDt: { value: 1 / 60 },
+    uLifeDt: { value: 1 / 60 },
+    uPersist: { value: 32 },
+    uRadius: { value: 0.04 },
+    uPaint: { value: 0 },
+    uWaveGain: { value: 0.45 },
+    uSeed: { value: 1 },
+    uTime: { value: 0 },
+    uDrag: { value: new Vector2() },
+    uInk: { value: new Vector3(0.6, 0.0, 0.0) },
+    uCrestInk: { value: new Vector3(0.7, 0.05, -0.02) },
+  }
+  const presMat = new ShaderMaterial({
+    glslVersion: GLSL3,
+    vertexShader: VERT,
+    fragmentShader: PRESENCE_FRAG,
+    uniforms: presUniforms,
+    depthTest: false,
+    depthWrite: false,
+    toneMapped: false,
+    precision: 'highp',
+  })
+  const presScene = new Scene()
+  presScene.add(new Mesh(geometry, presMat))
+
+  const stopColors = Array.from({ length: 10 }, () => new Vector3())
+  const stopPos = new Float32Array(10)
+  const dummyMedia = new DataTexture(new Uint8Array([0, 0, 0, 255]), 1, 1)
+  dummyMedia.needsUpdate = true
+  dummyMedia.colorSpace = NoColorSpace
+  dummyMedia.magFilter = LinearFilter
+  dummyMedia.minFilter = LinearFilter
+
+  const viewUniforms = {
+    uFluid: { value: null as TextureType | null },
+    uWarp: { value: null as TextureType | null },
+    uPresence: { value: null as TextureType | null },
+    uAtlas: { value: null as TextureType | null },
+    uMedia: { value: dummyMedia as TextureType },
+    uResolution: { value: new Vector2(1, 1) },
+    uOrigin: { value: new Vector2(0, 0) },
+    uGridSize: { value: new Vector2(1, 1) },
+    uTile: { value: 12 },
+    uPointer: { value: new Vector2(0.5, 0.5) },
+    uTime: { value: 0 },
+    uSeed: { value: 0 },
+    uNoiseIntensity: { value: 1.4 },
+    uNoiseScale: { value: 2.2 },
+    uNoiseSpeed: { value: 0.14 },
+    uPattern: { value: 0 },
+    uShift: { value: 1 },
+    uStopColors: { value: stopColors },
+    uStopPos: { value: stopPos },
+    uBackground: { value: new Vector3() },
+    uGapColor: { value: new Vector3() },
+    uGap: { value: 1 },
+    uCutoff: { value: 0.4 },
+    uContent: { value: 1 },
+    uGlyphFrac: { value: 0.5 },
+    uGlyphPx: { value: 16 },
+    uScaleWithTile: { value: 1 },
+    uAutoContrast: { value: 1 },
+    uTextColor: { value: new Vector3(1, 1, 1) },
+    uSymbolBase: { value: SYMBOL_BASE },
+    uSymbolCount: { value: SYMBOL_COUNT },
+    uHasMedia: { value: 0 },
+    uMediaBlend: { value: 0 },
+    uMediaSize: { value: new Vector2(1, 1) },
+    uSlotCount: { value: SLOT_COUNT },
+  }
+  const viewMat = new ShaderMaterial({
+    glslVersion: GLSL3,
+    vertexShader: VERT,
+    fragmentShader: DISPLAY_FRAG,
+    uniforms: viewUniforms,
+    depthTest: false,
+    depthWrite: false,
+    toneMapped: false,
+    precision: 'highp',
+  })
+  const viewScene = new Scene()
+  viewScene.add(new Mesh(geometry, viewMat))
+
+  const atlas = new GlyphAtlas()
+  viewUniforms.uAtlas.value = atlas.charTexture
+
+  let rtA = makeTarget(32, 32, simType)
+  let rtB = makeTarget(32, 32, simType)
+  let prA = makeTarget(32, 32, simType)
+  let prB = makeTarget(32, 32, simType)
+  let warpA = makeTarget(32, 32, simType)
+  let warpB = makeTarget(32, 32, simType)
+  let simW = 32
+  let simH = 32
+  clearTarget(rtA)
+  clearTarget(rtB)
+  clearTarget(prA)
+  clearTarget(prB)
+  clearTarget(warpA)
+  clearTarget(warpB)
+  let idleFor = 1
+
+  const pointer = {
+    x: 0,
+    y: 0,
+    inside: false,
+    primed: false,
+    speed: 0,
+    travel: 0,
+    vx: 0,
+    vy: 0,
+    buttons: 0,
+    accel: 0,
+    t: performance.now(),
+    click: 0,
+  }
+  let mediaTex: TextureType | null = null
+  let mediaVideo: HTMLVideoElement | null = null
+  let mediaUrl: string | null = null
+  let disposed = false
+  let paused = false
+  let recording = false
+  let recorder: MediaRecorder | null = null
+  let afterRender: (() => void) | null = null
+  let fpsListener: (fps: number) => void = () => {}
+  let frames = 0
+  let fpsStamp = performance.now()
+  let lastTime = performance.now()
+  const t0 = performance.now()
+
+  function makeTarget(width: number, height: number, type: TextureDataType) {
+    const rt = new WebGLRenderTarget(width, height, {
+      type,
+      format: RGBAFormat,
+      depthBuffer: false,
+      stencilBuffer: false,
+      magFilter: LinearFilter,
+      minFilter: LinearFilter,
+      wrapS: ClampToEdgeWrapping,
+      wrapT: ClampToEdgeWrapping,
+    })
+    rt.texture.colorSpace = NoColorSpace
+    return rt
+  }
+
+  function clearTarget(rt: WebGLRenderTarget) {
+    const prev = renderer.getRenderTarget()
+    renderer.setRenderTarget(rt)
+    renderer.setClearColor(0x000000, 1)
+    renderer.clear(true, false, false)
+    renderer.setRenderTarget(prev)
+  }
+
+  function resizeSim(viewW: number, viewH: number) {
+    const aspect = viewW / Math.max(1, viewH)
+    const long = 640
+    const w = aspect >= 1 ? long : Math.max(64, Math.round(long * aspect))
+    const h = aspect >= 1 ? Math.max(64, Math.round(long / aspect)) : long
+    if (w === simW && h === simH) return
+    simW = w
+    simH = h
+    rtA.dispose()
+    rtB.dispose()
+    prA.dispose()
+    prB.dispose()
+    warpA.dispose()
+    warpB.dispose()
+    rtA = makeTarget(w, h, simType)
+    rtB = makeTarget(w, h, simType)
+    prA = makeTarget(w, h, simType)
+    prB = makeTarget(w, h, simType)
+    warpA = makeTarget(w, h, simType)
+    warpB = makeTarget(w, h, simType)
+    clearTarget(rtA)
+    clearTarget(rtB)
+    clearTarget(prA)
+    clearTarget(prB)
+    clearTarget(warpA)
+    clearTarget(warpB)
+    const gl2 = renderer.getContext()
+    renderer.setRenderTarget(rtA)
+    const ok = gl2.checkFramebufferStatus(gl2.FRAMEBUFFER) === gl2.FRAMEBUFFER_COMPLETE
+    renderer.setRenderTarget(null)
+    if (!ok && simType !== UnsignedByteType) {
+      rtA.dispose()
+      rtB.dispose()
+      prA.dispose()
+      prB.dispose()
+      warpA.dispose()
+      warpB.dispose()
+      rtA = makeTarget(w, h, UnsignedByteType)
+      rtB = makeTarget(w, h, UnsignedByteType)
+      prA = makeTarget(w, h, UnsignedByteType)
+      prB = makeTarget(w, h, UnsignedByteType)
+      warpA = makeTarget(w, h, UnsignedByteType)
+      warpB = makeTarget(w, h, UnsignedByteType)
+      clearTarget(rtA)
+      clearTarget(rtB)
+      clearTarget(prA)
+      clearTarget(prB)
+      clearTarget(warpA)
+      clearTarget(warpB)
+    }
+  }
+
+  function applyView() {
+    const pr = Math.min(window.devicePixelRatio || 1, 1.75)
+    renderer.setPixelRatio(pr)
+    const w = Math.max(2, canvas.clientWidth || window.innerWidth)
+    const h = Math.max(2, canvas.clientHeight || window.innerHeight)
+    renderer.setSize(w, h, false)
+    resizeSim(canvas.width, canvas.height)
+  }
+
+  function applyExportSize(width: number, height: number) {
+    renderer.setPixelRatio(1)
+    renderer.setSize(width, height, false)
+    resizeSim(width, height)
+  }
+
+  function updateGrid(viewW: number, viewH: number) {
+    const dpr = viewW / Math.max(1, canvas.clientWidth || viewW)
+    const tile = Math.max(4, params.tileSize * dpr)
+    viewUniforms.uTile.value = tile
+    viewUniforms.uOrigin.value.set(0, 0)
+    viewUniforms.uGridSize.value.set(viewW, viewH)
+  }
+
+  function updateUniforms(now: number) {
+    const viewW = canvas.width
+    const viewH = canvas.height
+    const dpr = viewW / Math.max(1, canvas.clientWidth || viewW)
+    updateGrid(viewW, viewH)
+    atlas.sync()
+    viewUniforms.uResolution.value.set(viewW, viewH)
+    viewUniforms.uTime.value = (now - t0) / 1000
+    const pu = canvas.width > 0 ? pointer.x / canvas.width : 0.5
+    const pv = canvas.height > 0 ? pointer.y / canvas.height : 0.5
+    viewUniforms.uPointer.value.set(pu, pv)
+    viewUniforms.uSeed.value = params.noiseSeed
+    viewUniforms.uNoiseIntensity.value = 1.05
+    viewUniforms.uNoiseScale.value = params.noiseScale
+    viewUniforms.uNoiseSpeed.value = 0.025 + params.speed * 0.08
+    viewUniforms.uPattern.value = params.pattern === 'worley' ? 1 : params.pattern === 'ridged' ? 2 : 0
+    viewUniforms.uShift.value = 0.8 + params.strength * 1.8
+    viewUniforms.uGap.value = Math.max(0, params.gap) * dpr
+    viewUniforms.uCutoff.value = params.cutoff
+    viewUniforms.uContent.value =
+      params.content === 'numbers' ? 1 : params.content === 'letters' ? 2 : params.content === 'symbols' ? 3 : 0
+    viewUniforms.uGlyphFrac.value = 0.72
+    viewUniforms.uGlyphPx.value = 16 * dpr
+    viewUniforms.uScaleWithTile.value = 1
+    viewUniforms.uAutoContrast.value = 1
+    viewUniforms.uTextColor.value.set(1, 1, 1)
+    viewUniforms.uBackground.value.set(0, 0, 0)
+    viewUniforms.uGapColor.value.set(0, 0, 0)
+    const stops = paletteStops(params.palette)
+    for (let i = 0; i < 10; i++) {
+      const stop = stops[Math.min(i, stops.length - 1)]
+      setRgb(stopColors[i], stop.color)
+      stopPos[i] = stop.pos
+    }
+    viewUniforms.uMediaBlend.value = params.mediaBlend
+    if (mediaVideo && mediaTex) {
+      viewUniforms.uMediaSize.value.set(mediaVideo.videoWidth || 1, mediaVideo.videoHeight || 1)
+    }
+  }
+
+  function stepFluid(dt: number) {
+    pointer.speed *= Math.pow(0.5, dt / 0.22)
+    if (pointer.speed < 30) pointer.speed = 0
+    const smooth = clamp01(params.smoothness)
+    const waveSpeed = 210 + params.speed * 55
+    simUniforms.uDamp.value = 0.9 + (1 - smooth) * 0.8
+    simUniforms.uC2.value = waveSpeed * waveSpeed
+    simUniforms.uBlur.value = 0.045
+    simUniforms.uRadius.value = 0.016 + smooth * 0.008
+    simUniforms.uVel.value.set(pointer.vx, pointer.vy)
+    simUniforms.uTime.value = (performance.now() - t0) / 1000
+    simUniforms.uResolution.value.set(canvas.width, canvas.height)
+    simUniforms.uTexel.value.set(1 / simW, 1 / simH)
+    const u = canvas.width > 0 ? pointer.x / canvas.width : 0.5
+    const v = canvas.height > 0 ? pointer.y / canvas.height : 0.5
+    simUniforms.uPointer.value.set(u, v)
+
+    let drive = 0
+    if (pointer.inside && pointer.speed > 40) {
+      const speedN = clamp01(pointer.speed / 650)
+      drive += Math.pow(speedN, 0.7) * (5 + params.strength * 9) * dt
+    }
+    if (pointer.click > 0) drive += 0.85 + params.strength * 0.5
+
+    const maxStep = 1 / 400
+    let left = Math.max(dt, 1 / 400)
+    let first = true
+    let guard = 0
+    while (left > 1e-5 && guard < 80) {
+      const step = Math.min(maxStep, left)
+      simUniforms.uDt.value = step
+      simUniforms.uColorImpulse.value = first ? drive : 0
+      simUniforms.uActive.value = first && drive > 0.0005 ? 1 : 0
+      simUniforms.uState.value = rtA.texture
+      renderer.setRenderTarget(rtB)
+      renderer.render(simScene, camera)
+      const swap = rtA
+      rtA = rtB
+      rtB = swap
+      left -= step
+      first = false
+      guard += 1
+    }
+    renderer.setRenderTarget(null)
+    viewUniforms.uFluid.value = rtA.texture
+  }
+
+  function stepWarp(easeDt: number) {
+    warpUniforms.uDt.value = easeDt
+    warpUniforms.uFluid.value = rtA.texture
+    warpUniforms.uState.value = warpA.texture
+    renderer.setRenderTarget(warpB)
+    renderer.render(warpScene, camera)
+    const swap = warpA
+    warpA = warpB
+    warpB = swap
+    renderer.setRenderTarget(null)
+    viewUniforms.uWarp.value = warpA.texture
+  }
+
+  function writeInk(target: Vector3, t: number) {
+    const colors = PALETTES[params.palette] ?? PALETTES.reference
+    const wrapped = ((t % 1) + 1) % 1
+    const x = wrapped * (colors.length - 1)
+    const i = Math.min(colors.length - 2, Math.floor(x))
+    const f = x - i
+    const a = colorToRgb(colors[i])
+    const b = colorToRgb(colors[i + 1])
+    const rgb: [number, number, number] = [
+      a[0] + (b[0] - a[0]) * f,
+      a[1] + (b[1] - a[1]) * f,
+      a[2] + (b[2] - a[2]) * f,
+    ]
+    const [L, aa, bb] = srgbToOklab(rgb)
+    target.set(L, aa, bb)
+  }
+
+  function stepPresence(dt: number, lifeDt: number) {
+    const moving = pointer.inside && pointer.travel > 3
+    const clicking = pointer.click > 0
+    const burst = moving && idleFor > 0.35 ? 1 : 0
+    if (!moving && !clicking) idleFor += dt
+    else idleFor = 0
+    const speedN = clamp01(pointer.speed / 650)
+    const accelN = clamp01(pointer.accel / 9000)
+    let paint = 0
+    let wave = 0
+    if (moving) {
+      paint = Math.min(0.55, 0.34 + accelN * 0.1 + speedN * 0.08)
+      if (clicking) paint = Math.max(paint, 0.55)
+      if (burst) paint = Math.min(0.5, paint * 1.45)
+      wave = (clicking ? 0.7 : 0.38) + params.strength * 0.2
+    }
+    presUniforms.uDt.value = dt
+    presUniforms.uLifeDt.value = lifeDt
+    presUniforms.uPersist.value = 16 + params.persistence * 44
+    presUniforms.uRadius.value = (0.04 + params.reveal * 0.09) * (burst ? 1.5 : 1) * 0.9
+    presUniforms.uPaint.value = paint
+    presUniforms.uWaveGain.value = wave
+    presUniforms.uDrag.value.set(moving ? pointer.vx : 0, moving ? pointer.vy : 0)
+    presUniforms.uSeed.value = params.noiseSeed
+    presUniforms.uTime.value = (performance.now() - t0) / 1000
+    presUniforms.uTexel.value.set(1 / simW, 1 / simH)
+    presUniforms.uResolution.value.set(canvas.width, canvas.height)
+    const u = canvas.width > 0 ? pointer.x / canvas.width : 0.5
+    const v = canvas.height > 0 ? pointer.y / canvas.height : 0.5
+    const seconds = (performance.now() - t0) / 1000
+    const sweep = Math.sin(seconds * 0.35) * 0.5 + 0.5
+    const inkT = 0.2 + 0.68 * (sweep * 0.35 + u * 0.45 + v * 0.2)
+    writeInk(presUniforms.uInk.value, inkT)
+    writeInk(presUniforms.uCrestInk.value, inkT + 0.14)
+    presUniforms.uPointer.value.set(u, v)
+    presUniforms.uFluid.value = rtA.texture
+    presUniforms.uPresence.value = prA.texture
+    renderer.setRenderTarget(prB)
+    renderer.render(presScene, camera)
+    const swap = prA
+    prA = prB
+    prB = swap
+    renderer.setRenderTarget(null)
+    viewUniforms.uPresence.value = prA.texture
+    pointer.click = 0
+    pointer.travel = 0
+  }
+
+  function renderFrame(now: number) {
+    const rawDt = Math.max(0.001, (now - lastTime) / 1000)
+    const dt = Math.min(0.2, rawDt)
+    const lifeDt = Math.min(0.5, rawDt)
+    lastTime = now
+    if (canvas.width < 2 || canvas.height < 2) return
+    updateUniforms(now)
+    stepFluid(dt)
+    stepWarp(lifeDt)
+    stepPresence(dt, lifeDt)
+    renderer.setRenderTarget(null)
+    renderer.render(viewScene, camera)
+    afterRender?.()
+    frames += 1
+    if (now - fpsStamp > 500) {
+      fpsListener((frames * 1000) / (now - fpsStamp))
+      frames = 0
+      fpsStamp = now
+    }
+  }
+
+  function loop(now: number) {
+    if (disposed) return
+    requestAnimationFrame(loop)
+    if (paused) return
+    renderFrame(now)
+  }
+
+  function onPointer(event: PointerEvent, click: boolean) {
+    const target = event.target as HTMLElement | null
+    if (target?.closest('button, input, select, textarea, .panel, .tp-dfwv')) return
+    const rect = canvas.getBoundingClientRect()
+    const scaleX = canvas.width / Math.max(1, rect.width)
+    const scaleY = canvas.height / Math.max(1, rect.height)
+    const x = (event.clientX - rect.left) * scaleX
+    const y = (rect.bottom - event.clientY) * scaleY
+    const now = performance.now()
+    if (!pointer.primed) {
+      pointer.primed = true
+      pointer.speed = 0
+      pointer.accel = 0
+    } else {
+      const dt = Math.max(0.008, (now - pointer.t) / 1000)
+      const dx = x - pointer.x
+      const dy = y - pointer.y
+      const dist = Math.hypot(dx, dy)
+      pointer.travel += dist
+      pointer.vx = dx / Math.max(1, canvas.width) / dt
+      pointer.vy = dy / Math.max(1, canvas.height) / dt
+      if (dist < 0.4) {
+        pointer.speed *= 0.85
+        pointer.accel = 0
+      } else {
+        const speed = dist / dt
+        pointer.accel = Math.abs(speed - pointer.speed) / dt
+        pointer.speed = pointer.speed * 0.35 + speed * 0.65
+      }
+    }
+    pointer.x = x
+    pointer.y = y
+    pointer.t = now
+    pointer.inside = true
+    pointer.buttons = event.buttons
+    if (click) pointer.click = 1
+  }
+
+  function releasePointer() {
+    pointer.vx = 0
+    pointer.vy = 0
+    pointer.speed = 0
+    pointer.travel = 0
+    pointer.click = 0
+    pointer.buttons = 0
+    pointer.accel = 0
+    pointer.primed = false
+  }
+
+  function onLeave() {
+    pointer.inside = false
+    releasePointer()
+  }
+
+  const overCanvas = (event: PointerEvent) => {
+    const rect = canvas.getBoundingClientRect()
+    return (
+      event.clientX >= rect.left &&
+      event.clientX <= rect.right &&
+      event.clientY >= rect.top &&
+      event.clientY <= rect.bottom
+    )
+  }
+  const pointerDown = (event: PointerEvent) => {
+    if (!overCanvas(event)) return
+    onPointer(event, true)
+  }
+  const pointerMove = (event: PointerEvent) => {
+    if (!overCanvas(event)) {
+      onLeave()
+      return
+    }
+    onPointer(event, false)
+  }
+  const pointerUp = () => releasePointer()
+  const blockTouch = (event: TouchEvent) => {
+    if (event.cancelable) event.preventDefault()
+  }
+  window.addEventListener('pointerdown', pointerDown)
+  window.addEventListener('pointermove', pointerMove)
+  window.addEventListener('pointerup', pointerUp)
+  window.addEventListener('pointercancel', pointerUp)
+  window.addEventListener('pointerleave', onLeave)
+  canvas.addEventListener('touchstart', blockTouch, { passive: false })
+  canvas.addEventListener('touchmove', blockTouch, { passive: false })
+  canvas.addEventListener('touchend', pointerUp)
+  canvas.addEventListener('touchcancel', pointerUp)
+  const onResize = () => {
+    if (recording || paused) return
+    applyView()
+  }
+  window.addEventListener('resize', onResize)
+  document.addEventListener('fullscreenchange', onResize)
+  const observer = new ResizeObserver(onResize)
+  observer.observe(canvas)
+  applyView()
+  requestAnimationFrame(loop)
+
+  function clearMedia() {
+    if (mediaVideo) {
+      mediaVideo.pause()
+      mediaVideo.removeAttribute('src')
+      mediaVideo.load()
+      mediaVideo = null
+    }
+    if (mediaTex) {
+      mediaTex.dispose()
+      mediaTex = null
+    }
+    if (mediaUrl) {
+      URL.revokeObjectURL(mediaUrl)
+      mediaUrl = null
+    }
+    viewUniforms.uMedia.value = dummyMedia
+    viewUniforms.uHasMedia.value = 0
+    viewUniforms.uMediaSize.value.set(1, 1)
+    params.mediaName = 'none'
+  }
+
+  async function setMedia(file: File) {
+    clearMedia()
+    const url = URL.createObjectURL(file)
+    mediaUrl = url
+    params.mediaName = file.name
+    if (file.type.startsWith('video/')) {
+      const video = document.createElement('video')
+      video.src = url
+      video.loop = true
+      video.muted = true
+      video.playsInline = true
+      await new Promise<void>((resolve, reject) => {
+        video.onloadeddata = () => resolve()
+        video.onerror = () => reject(new Error('Could not read that video.'))
+      })
+      await video.play()
+      mediaVideo = video
+      const tex = new VideoTexture(video)
+      tex.colorSpace = NoColorSpace
+      tex.minFilter = LinearFilter
+      tex.magFilter = LinearFilter
+      mediaTex = tex
+      viewUniforms.uMedia.value = tex
+      viewUniforms.uMediaSize.value.set(video.videoWidth || 1, video.videoHeight || 1)
+      viewUniforms.uHasMedia.value = 1
+      return
+    }
+    const img = new Image()
+    img.src = url
+    await img.decode()
+    const imageTex = new Texture(img)
+    imageTex.colorSpace = NoColorSpace
+    imageTex.needsUpdate = true
+    imageTex.minFilter = LinearFilter
+    imageTex.magFilter = LinearFilter
+    mediaTex = imageTex
+    viewUniforms.uMedia.value = imageTex
+    viewUniforms.uMediaSize.value.set(img.naturalWidth || 1, img.naturalHeight || 1)
+    viewUniforms.uHasMedia.value = 1
+  }
+
+  function stopRecording() {
+    afterRender = null
+    if (recorder && recorder.state !== 'inactive') recorder.stop()
+    recorder = null
+    if (recording) {
+      recording = false
+      applyView()
+    }
+  }
+
+  const engine: Engine = {
+    canvas,
+    get recording() {
+      return recording
+    },
+    dispose() {
+      disposed = true
+      stopRecording()
+      window.removeEventListener('pointerdown', pointerDown)
+      window.removeEventListener('pointermove', pointerMove)
+      window.removeEventListener('pointerup', pointerUp)
+      window.removeEventListener('pointercancel', pointerUp)
+      window.removeEventListener('pointerleave', onLeave)
+      canvas.removeEventListener('touchstart', blockTouch)
+      canvas.removeEventListener('touchmove', blockTouch)
+      canvas.removeEventListener('touchend', pointerUp)
+      canvas.removeEventListener('touchcancel', pointerUp)
+      window.removeEventListener('resize', onResize)
+      document.removeEventListener('fullscreenchange', onResize)
+      observer.disconnect()
+      clearMedia()
+      atlas.dispose()
+      rtA.dispose()
+      rtB.dispose()
+      prA.dispose()
+      prB.dispose()
+      warpA.dispose()
+      warpB.dispose()
+      warpMat.dispose()
+      presMat.dispose()
+      dummyMedia.dispose()
+      geometry.dispose()
+      simMat.dispose()
+      viewMat.dispose()
+      renderer.dispose()
+    },
+    setMedia,
+    clearMedia,
+    clearFluid() {
+      clearTarget(rtA)
+      clearTarget(rtB)
+      clearTarget(prA)
+      clearTarget(prB)
+      clearTarget(warpA)
+      clearTarget(warpB)
+      idleFor = 1
+    },
+    snapshot(width, height) {
+      paused = true
+      applyExportSize(width, height)
+      renderFrame(performance.now())
+      const out = document.createElement('canvas')
+      out.width = width
+      out.height = height
+      const ctx = out.getContext('2d')
+      if (!ctx) {
+        paused = false
+        applyView()
+        return Promise.reject(new Error('Could not export PNG.'))
+      }
+      ctx.drawImage(canvas, 0, 0)
+      applyView()
+      paused = false
+      return new Promise((resolve, reject) => {
+        out.toBlob((blob) => (blob ? resolve(blob) : reject(new Error('Could not export PNG.'))), 'image/png')
+      })
+    },
+    startRecording(width, height, seconds, onTick) {
+      if (recording) stopRecording()
+      applyExportSize(width, height)
+      recording = true
+      const out = document.createElement('canvas')
+      out.width = width
+      out.height = height
+      const ctx = out.getContext('2d')
+      if (!ctx || typeof out.captureStream !== 'function') {
+        recording = false
+        applyView()
+        return Promise.reject(new Error('This browser cannot record the canvas.'))
+      }
+      const mime = pickMime()
+      const stream = out.captureStream(60)
+      const rec = new MediaRecorder(stream, mime ? { mimeType: mime, videoBitsPerSecond: 12_000_000 } : undefined)
+      const chunks: Blob[] = []
+      rec.ondataavailable = (event) => {
+        if (event.data.size > 0) chunks.push(event.data)
+      }
+      const done = new Promise<void>((resolve, reject) => {
+        rec.onstop = () => {
+          const type = (mime || 'video/webm').split(';')[0] || 'video/webm'
+          const ext = type.includes('mp4') ? 'mp4' : 'webm'
+          download(new Blob(chunks, { type }), `field-${stamp()}.${ext}`)
+          resolve()
+        }
+        rec.onerror = () => reject(new Error('Recording failed.'))
+      })
+      rec.start(250)
+      recorder = rec
+      const started = performance.now()
+      let shown = -1
+      afterRender = () => {
+        ctx.drawImage(canvas, 0, 0)
+        const left = Math.max(0, seconds - (performance.now() - started) / 1000)
+        const bucket = Math.ceil(left * 10) / 10
+        if (bucket !== shown) {
+          shown = bucket
+          onTick(left)
+        }
+        if (left <= 0) stopRecording()
+      }
+      return done
+    },
+    stopRecording,
+    setFpsListener(fn) {
+      fpsListener = fn
+    },
+  }
+
+  return engine
+}
+
+function setRgb(target: Vector3, color: unknown) {
+  const [r, g, b] = colorToRgb(color)
+  target.set(r, g, b)
+}
+
+function clamp01(n: number) {
+  return Math.min(1, Math.max(0, n))
+}
+
+function pickMime(): string {
+  if (typeof MediaRecorder === 'undefined') return ''
+  const types = [
+    'video/mp4;codecs=avc1.42E01E',
+    'video/mp4',
+    'video/webm;codecs=vp9',
+    'video/webm;codecs=vp8',
+    'video/webm',
+  ]
+  return types.find((type) => MediaRecorder.isTypeSupported(type)) ?? ''
+}
