@@ -63,6 +63,11 @@ void main() {
   vel += lap * uC2 * uDt;
   vel *= exp(-uDamp * uDt);
   h = hb + vel * uDt;
+  // Reflecting edges keep every drop of height that a stroke adds, so without a leak
+  // the surface slowly rises and flattens until ripples, their ring and the mesh
+  // stretch all vanish (after a minute or two of painting). This drains the overall
+  // level in about two seconds while barely touching the travelling waves.
+  h *= exp(-uDt * 0.5);
 
   float g = impulseAt(vUv);
   float room = 1.0 - smoothstep(0.55, 0.95, abs(h));
@@ -429,8 +434,11 @@ void main() {
 
   // Ripple ring: tiles darken as the travelling crest and the trough behind it pass.
   float h = texture(uFluid, cuv).r;
-  float shade = smoothstep(0.02, 0.09, length(g)) * 0.36 + smoothstep(0.04, 0.3, -h) * 0.24;
-  lab.x *= 1.0 - clamp(shade, 0.0, 0.55);
+  // The wave's slope and trough darken, its crest lifts a little: a clear, travelling
+  // light-and-shadow ring rather than a faint tint.
+  float shade = smoothstep(0.015, 0.075, length(g)) * 0.5 + smoothstep(0.03, 0.25, -h) * 0.35;
+  lab.x *= 1.0 - clamp(shade, 0.0, 0.7);
+  lab.x += smoothstep(0.06, 0.3, h) * 0.07;
 
   fragColor = vec4(sc, lab);
 }
@@ -554,7 +562,9 @@ float colEdge(float col, float row) {
   // The outer frame stays put, so the mesh is anchored to the screen edge.
   float pin = smoothstep(0.0, uTile, x) * smoothstep(0.0, uTile, uResolution.x - x);
   float push = texture(uWarp, uv).r * uShift * uTile * 8.0 * pin;
-  float cap = uTile * 0.42;
+  // Each edge may move up to 0.46 of a tile; two neighbours moving toward each other
+  // still leave the cell 0.08 of a tile wide, so edges never cross.
+  float cap = uTile * 0.46;
   return x + clamp(push, -cap, cap);
 }
 
@@ -564,7 +574,7 @@ float rowEdge(float row, float col) {
   vec2 uv = vec2(x, y) / max(uResolution, vec2(1.0));
   float pin = smoothstep(0.0, uTile, y) * smoothstep(0.0, uTile, uResolution.y - y);
   float push = texture(uWarp, uv).g * uShift * uTile * 8.0 * pin;
-  float cap = uTile * 0.42;
+  float cap = uTile * 0.46;
   return y + clamp(push, -cap, cap);
 }
 

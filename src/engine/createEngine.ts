@@ -488,7 +488,7 @@ export function createEngine(canvas: HTMLCanvasElement, params: Params): Engine 
     viewUniforms.uNoiseSpeed.value = 0.025 + params.speed * 0.08
     viewUniforms.uPattern.value = params.pattern === 'worley' ? 1 : params.pattern === 'ridged' ? 2 : 0
     // Reduced motion: tiles hold their place (no mesh stretch); spawn and colour stay.
-    viewUniforms.uShift.value = reduceMotion ? 0 : (0.8 + params.strength * 1.8) * 1.3
+    viewUniforms.uShift.value = reduceMotion ? 0 : (0.8 + params.strength * 1.8) * 2.0
     viewUniforms.uGap.value = Math.max(0, params.gap) * dpr
     viewUniforms.uCutoff.value = params.cutoff
     viewUniforms.uContent.value =
@@ -533,9 +533,9 @@ export function createEngine(canvas: HTMLCanvasElement, params: Params): Engine 
     let drive = 0
     if (pointer.inside && pointer.speed > 40) {
       const speedN = clamp01(pointer.speed / 650)
-      drive += Math.pow(speedN, 0.7) * (5 + params.strength * 9) * dt
+      drive += Math.pow(speedN, 0.7) * (5 + params.strength * 9) * dt * 1.4
     }
-    if (pointer.click > 0) drive += 0.85 + params.strength * 0.5
+    if (pointer.click > 0) drive += (0.85 + params.strength * 0.5) * 1.3
     if (reduceMotion) drive *= 0.5
 
     // The wave is only stable at small steps, so a long frame takes several. Cap the
