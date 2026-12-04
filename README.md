@@ -1,6 +1,6 @@
 # Field
 
-A browser tool for a calm grid of tiles. The screen starts empty. Drawing reveals tiles in the next palette colour, and a ripple carries that colour outward and shifts the tiles already there. See SPEC.md for the behaviours that stay fixed.
+A browser piece: liquid shapes made of numbered tiles on black. The screen starts empty. Moving the pointer paints smooth shapes of tiles, coloured by a slowly flowing, marbled gradient, and sends ripples through them that darken as they pass and bounce off the edges of the screen. See SPEC.md for the behaviours that stay fixed.
 
 ## Run it
 
@@ -11,56 +11,38 @@ npm install
 npm run dev
 ```
 
-Open the address the terminal prints (usually `http://127.0.0.1:4317`).
+Open the address the terminal prints.
 
 ```bash
 npm run build
 ```
 
-The static site is the `dist` folder. On Vercel, use the Vite preset (build `npm run build`, output `dist`). There is no server.
+The static site is the `dist` folder. On Vercel, `vercel.json` sets the Vite build (`npm run build`, output `dist`), and each push to `main` deploys. There is no server.
 
 ## Using it
 
-The picture fills the window. The panel is on the left. **Hide**, or the H key when you are not typing, puts it away. Sliders apply as you drag them.
+The picture fills the window. There are no controls.
 
-Move across the picture to send a ripple outward. It follows how fast you move, travels a short way, then fades. A still pointer does not keep stirring. Tiles run to the edge of the window and ease smaller there.
+- **Move** the pointer or drag a finger to paint. Shapes only grow while you move; a still pointer adds nothing.
+- **Click** or tap to send a larger ripple.
+- **F** toggles fullscreen.
 
-### Presets
+Tiles inside a shape are full size. Toward a shape's rim they step down in size, and a rim tile splits once into four. Ripples stretch and squash the tiles like a connected mesh, then it eases back to rest. When you stop, the shape shrinks away tile by tile.
 
-- **Intelligence** is the default: a slow heatmap, small tiles, a tight gap.
-- **Cellular** uses a cellular pattern, letters, and a cooler palette.
-- **Ridged** uses ridged noise, words, and a warm palette.
-- **Randomise** picks a new combination and keeps any picture you uploaded.
-- **Save** stores a named preset in this browser. **Delete** removes one you saved. Built-in names stay.
-- **Share link** copies a URL of the current settings. The uploaded picture or video is not included.
+With the system's reduce-motion setting on, tiles hold still and ripples are calmer; painting and colour stay.
 
-### Look
+## How it works
 
-- **Tile size** — how big each square is, in pixels. Smaller is closer to the reference.
-- **Gap** — the black joint between tiles. About 1 is a hairline.
-- **Palette** — Iris, Aurora, Prism, Lagoon, Heat, or Ember. Each runs through many hues.
-- **Pattern** — smooth, cellular, or ridged.
-- **Scale** — how large the colour forms are.
-- **Seed** — a different arrangement.
-- **Cutoff** — tiles quieter than this shrink away. Higher leaves more black. The edges fade as well.
-- **Characters** — numbers, letters, symbols, or nothing.
+Everything runs on the GPU in `src/engine/`, one frame at a time:
 
-### Motion
+1. **Wave**: a height field carries the ripples. Its edges reflect, and damping settles it to zero.
+2. **Mesh**: column and row edges follow the wave's slope, quickly, then ease back over about three quarters of a second.
+3. **Paint**: where the pointer moves, paint and ink are laid down and carried by the wave. A coverage budget keeps the lit area to about half the screen.
+4. **Tiles**: once per frame, each quarter tile gets its size (from the paint) and one flat colour (from the flowing palette field, tinted by the ink and shaded by the ripple ring).
+5. **Display**: draws the tiles in their deformed cells, with white two-digit numbers.
 
-- **Speed** — how fast the colours drift and how fast a ripple travels.
-- **Ripple strength** — how hard a moving pointer or a click pushes colour, size, and the mesh.
-- **Smoothness** — how viscous it is. Higher is softer. Ripples are modest and usually fade before they reach the edge of the screen. The border absorbs anything that does arrive, and tiles ease smaller toward that edge.
+Timing is per second, not per frame, so 60 Hz and 120 Hz screens behave the same.
 
-### Source
+## Claude Code skills
 
-Optional. Upload an image or a looping video. **Picture** blends from the generated field to the picture’s brightness.
-
-### Export
-
-- **Resolution** — the window, or a fixed frame.
-- **Save PNG** downloads one frame. The panel is not in the file.
-- **Video seconds** and **Record video**. The file is WebM, or MP4 when the browser can record it.
-
-## What you are looking at
-
-It is a flat grid. A slow noise field sets the colour, the size, and the opacity of each tile, and the edges of the screen ease away to black. A viscous blur carries pointer movement across the lattice: tiles brighten, grow, and shift together, then settle when the pointer stops.
+`.claude/skills/` holds Emil Kowalski's design and animation skills (MIT, see `LICENSE-emilkowalski` there), for example `/improve-animations` and `/review-animations`.
