@@ -5,6 +5,7 @@ import {
   FloatType,
   LinearFilter,
   Mesh,
+  NearestFilter,
   NoColorSpace,
   OrthographicCamera,
   PlaneGeometry,
@@ -27,7 +28,7 @@ import { download, stamp } from '../lib/download.ts'
 import { PALETTES, paletteStops, type Params } from '../params.ts'
 import { srgbToOklab } from '../lib/color.ts'
 import { GlyphAtlas, SLOT_COUNT, SYMBOL_BASE, SYMBOL_COUNT } from './glyphAtlas.ts'
-import { DISPLAY_FRAG, PRESENCE_FRAG, SIM_FRAG, VERT, WARP_FRAG } from './shaders.ts'
+import { CELL_FRAG, COPY_FRAG, DISPLAY_FRAG, PRESENCE_FRAG, SIM_FRAG, VERT, WARP_FRAG } from './shaders.ts'
 
 export type Engine = {
   canvas: HTMLCanvasElement
@@ -61,7 +62,9 @@ export function createEngine(canvas: HTMLCanvasElement, params: Params): Engine 
     antialias: false,
     alpha: false,
     powerPreference: 'high-performance',
-    preserveDrawingBuffer: true,
+    // Snapshot and recording copy the canvas in the same task as the render, so the
+    // drawing buffer does not need preserving, and the browser can swap it cheaply.
+    preserveDrawingBuffer: false,
     stencil: false,
   })
   const gl = renderer.getContext() as WebGL2RenderingContext
@@ -139,6 +142,8 @@ export function createEngine(canvas: HTMLCanvasElement, params: Params): Engine 
     uSeed: { value: 1 },
     uTime: { value: 0 },
     uDrag: { value: new Vector2() },
+    uPrevPointer: { value: new Vector2(0.5, 0.5) },
+    uStir: { value: 0 },
     uInk: { value: new Vector3(0.6, 0.0, 0.0) },
     uCrestInk: { value: new Vector3(0.7, 0.05, -0.02) },
   }
@@ -199,6 +204,8 @@ export function createEngine(canvas: HTMLCanvasElement, params: Params): Engine 
     uMediaBlend: { value: 0 },
     uMediaSize: { value: new Vector2(1, 1) },
     uSlotCount: { value: SLOT_COUNT },
+    uCells: { value: null as TextureType | null },
+    uCellCount: { value: [1, 1] as [number, number] },
   }
   const viewMat = new ShaderMaterial({
     glslVersion: GLSL3,
@@ -213,6 +220,47 @@ export function createEngine(canvas: HTMLCanvasElement, params: Params): Engine 
   const viewScene = new Scene()
   viewScene.add(new Mesh(geometry, viewMat))
 
+  // Per-tile pass: shares its uniform objects with the display pass.
+  const cellUniforms = {
+    uPresence: viewUniforms.uPresence,
+    uFluid: viewUniforms.uFluid,
+    uResolution: viewUniforms.uResolution,
+    uOrigin: viewUniforms.uOrigin,
+    uTile: viewUniforms.uTile,
+    uCutoff: viewUniforms.uCutoff,
+    uTime: viewUniforms.uTime,
+    uSeed: viewUniforms.uSeed,
+    uNoiseIntensity: viewUniforms.uNoiseIntensity,
+    uNoiseScale: viewUniforms.uNoiseScale,
+    uNoiseSpeed: viewUniforms.uNoiseSpeed,
+    uPattern: viewUniforms.uPattern,
+  }
+  const cellMat = new ShaderMaterial({
+    glslVersion: GLSL3,
+    vertexShader: VERT,
+    fragmentShader: CELL_FRAG,
+    uniforms: cellUniforms,
+    depthTest: false,
+    depthWrite: false,
+    toneMapped: false,
+    precision: 'highp',
+  })
+  const cellScene = new Scene()
+  cellScene.add(new Mesh(geometry, cellMat))
+
+  const copyUniforms = { uSrc: { value: null as TextureType | null } }
+  const copyMat = new ShaderMaterial({
+    glslVersion: GLSL3,
+    vertexShader: VERT,
+    fragmentShader: COPY_FRAG,
+    uniforms: copyUniforms,
+    depthTest: false,
+    depthWrite: false,
+    toneMapped: false,
+  })
+  const copyScene = new Scene()
+  copyScene.add(new Mesh(geometry, copyMat))
+
   const atlas = new GlyphAtlas()
   viewUniforms.uAtlas.value = atlas.charTexture
 
@@ -224,6 +272,9 @@ export function createEngine(canvas: HTMLCanvasElement, params: Params): Engine 
   let warpB = makeTarget(32, 32, simType)
   let simW = 32
   let simH = 32
+  let cellCols = 1
+  let cellRows = 1
+  let cellRt = makeTarget(1, 1, simType, true)
   clearTarget(rtA)
   clearTarget(rtB)
   clearTarget(prA)
@@ -231,6 +282,20 @@ export function createEngine(canvas: HTMLCanvasElement, params: Params): Engine 
   clearTarget(warpA)
   clearTarget(warpB)
   let idleFor = 1
+  /** 0..1: how much the cursor still pushes nearby tiles. Eases out once it stops. */
+  let stir = 0
+  /** Pointer position (0..1) at the end of the last frame, for the swept segment. */
+  let prevU = 0.5
+  let prevV = 0.5
+  let hasPrev = false
+
+  const motionQuery =
+    typeof window.matchMedia === 'function' ? window.matchMedia('(prefers-reduced-motion: reduce)') : null
+  let reduceMotion = motionQuery?.matches ?? false
+  const onMotionPref = (event: MediaQueryListEvent) => {
+    reduceMotion = event.matches
+  }
+  motionQuery?.addEventListener('change', onMotionPref)
 
   const pointer = {
     x: 0,
@@ -245,6 +310,10 @@ export function createEngine(canvas: HTMLCanvasElement, params: Params): Engine 
     accel: 0,
     t: performance.now(),
     click: 0,
+    /** performance.now() of the last event that actually moved the pointer. */
+    movedAt: 0,
+    /** True if a real move arrived since the last frame (covers slow frame rates). */
+    movedThisFrame: false,
   }
   let mediaTex: TextureType | null = null
   let mediaVideo: HTMLVideoElement | null = null
@@ -260,14 +329,14 @@ export function createEngine(canvas: HTMLCanvasElement, params: Params): Engine 
   let lastTime = performance.now()
   const t0 = performance.now()
 
-  function makeTarget(width: number, height: number, type: TextureDataType) {
+  function makeTarget(width: number, height: number, type: TextureDataType, nearest = false) {
     const rt = new WebGLRenderTarget(width, height, {
       type,
       format: RGBAFormat,
       depthBuffer: false,
       stencilBuffer: false,
-      magFilter: LinearFilter,
-      minFilter: LinearFilter,
+      magFilter: nearest ? NearestFilter : LinearFilter,
+      minFilter: nearest ? NearestFilter : LinearFilter,
       wrapS: ClampToEdgeWrapping,
       wrapT: ClampToEdgeWrapping,
     })
@@ -283,6 +352,14 @@ export function createEngine(canvas: HTMLCanvasElement, params: Params): Engine 
     renderer.setRenderTarget(prev)
   }
 
+  /** Copy one state buffer into a new one of another size, stretched to fit. */
+  function carry(from: WebGLRenderTarget, to: WebGLRenderTarget) {
+    copyUniforms.uSrc.value = from.texture
+    renderer.setRenderTarget(to)
+    renderer.render(copyScene, camera)
+    renderer.setRenderTarget(null)
+  }
+
   function resizeSim(viewW: number, viewH: number) {
     const aspect = viewW / Math.max(1, viewH)
     const long = 640
@@ -291,48 +368,51 @@ export function createEngine(canvas: HTMLCanvasElement, params: Params): Engine 
     if (w === simW && h === simH) return
     simW = w
     simH = h
-    rtA.dispose()
-    rtB.dispose()
-    prA.dispose()
-    prB.dispose()
-    warpA.dispose()
-    warpB.dispose()
-    rtA = makeTarget(w, h, simType)
-    rtB = makeTarget(w, h, simType)
-    prA = makeTarget(w, h, simType)
-    prB = makeTarget(w, h, simType)
-    warpA = makeTarget(w, h, simType)
-    warpB = makeTarget(w, h, simType)
-    clearTarget(rtA)
-    clearTarget(rtB)
-    clearTarget(prA)
-    clearTarget(prB)
-    clearTarget(warpA)
-    clearTarget(warpB)
+    const build = (type: TextureDataType) => {
+      const next = {
+        rtA: makeTarget(w, h, type),
+        rtB: makeTarget(w, h, type),
+        prA: makeTarget(w, h, type),
+        prB: makeTarget(w, h, type),
+        warpA: makeTarget(w, h, type),
+        warpB: makeTarget(w, h, type),
+      }
+      for (const rt of Object.values(next)) clearTarget(rt)
+      return next
+    }
+    let next = build(simType)
     const gl2 = renderer.getContext()
-    renderer.setRenderTarget(rtA)
+    renderer.setRenderTarget(next.rtA)
     const ok = gl2.checkFramebufferStatus(gl2.FRAMEBUFFER) === gl2.FRAMEBUFFER_COMPLETE
     renderer.setRenderTarget(null)
     if (!ok && simType !== UnsignedByteType) {
-      rtA.dispose()
-      rtB.dispose()
-      prA.dispose()
-      prB.dispose()
-      warpA.dispose()
-      warpB.dispose()
-      rtA = makeTarget(w, h, UnsignedByteType)
-      rtB = makeTarget(w, h, UnsignedByteType)
-      prA = makeTarget(w, h, UnsignedByteType)
-      prB = makeTarget(w, h, UnsignedByteType)
-      warpA = makeTarget(w, h, UnsignedByteType)
-      warpB = makeTarget(w, h, UnsignedByteType)
-      clearTarget(rtA)
-      clearTarget(rtB)
-      clearTarget(prA)
-      clearTarget(prB)
-      clearTarget(warpA)
-      clearTarget(warpB)
+      for (const rt of Object.values(next)) rt.dispose()
+      next = build(UnsignedByteType)
     }
+    // Keep the picture through a resize (fullscreen, rotation) instead of wiping it.
+    carry(rtA, next.rtA)
+    carry(prA, next.prA)
+    carry(warpA, next.warpA)
+    for (const rt of [rtA, rtB, prA, prB, warpA, warpB]) rt.dispose()
+    ;({ rtA, rtB, prA, prB, warpA, warpB } = next)
+  }
+
+  function resizeCells(viewW: number, viewH: number, tile: number) {
+    const cols = Math.max(1, Math.ceil(viewW / tile))
+    const rows = Math.max(1, Math.ceil(viewH / tile))
+    if (cols === cellCols && rows === cellRows) return
+    cellCols = cols
+    cellRows = rows
+    cellRt.dispose()
+    cellRt = makeTarget(cols, rows, simType, true)
+    viewUniforms.uCellCount.value = [cols, rows]
+  }
+
+  function stepCells() {
+    renderer.setRenderTarget(cellRt)
+    renderer.render(cellScene, camera)
+    renderer.setRenderTarget(null)
+    viewUniforms.uCells.value = cellRt.texture
   }
 
   function applyView() {
@@ -356,6 +436,7 @@ export function createEngine(canvas: HTMLCanvasElement, params: Params): Engine 
     viewUniforms.uTile.value = tile
     viewUniforms.uOrigin.value.set(0, 0)
     viewUniforms.uGridSize.value.set(viewW, viewH)
+    resizeCells(viewW, viewH, tile)
   }
 
   function updateUniforms(now: number) {
@@ -374,7 +455,8 @@ export function createEngine(canvas: HTMLCanvasElement, params: Params): Engine 
     viewUniforms.uNoiseScale.value = params.noiseScale
     viewUniforms.uNoiseSpeed.value = 0.025 + params.speed * 0.08
     viewUniforms.uPattern.value = params.pattern === 'worley' ? 1 : params.pattern === 'ridged' ? 2 : 0
-    viewUniforms.uShift.value = 0.8 + params.strength * 1.8
+    // Reduced motion: tiles hold their place (no mesh stretch); spawn and colour stay.
+    viewUniforms.uShift.value = reduceMotion ? 0 : 0.8 + params.strength * 1.8
     viewUniforms.uGap.value = Math.max(0, params.gap) * dpr
     viewUniforms.uCutoff.value = params.cutoff
     viewUniforms.uContent.value =
@@ -398,7 +480,7 @@ export function createEngine(canvas: HTMLCanvasElement, params: Params): Engine 
     }
   }
 
-  function stepFluid(dt: number) {
+  function stepFluid(dt: number, u0: number, v0: number, u1: number, v1: number) {
     pointer.speed *= Math.pow(0.5, dt / 0.22)
     if (pointer.speed < 30) pointer.speed = 0
     const smooth = clamp01(params.smoothness)
@@ -411,9 +493,6 @@ export function createEngine(canvas: HTMLCanvasElement, params: Params): Engine 
     simUniforms.uTime.value = (performance.now() - t0) / 1000
     simUniforms.uResolution.value.set(canvas.width, canvas.height)
     simUniforms.uTexel.value.set(1 / simW, 1 / simH)
-    const u = canvas.width > 0 ? pointer.x / canvas.width : 0.5
-    const v = canvas.height > 0 ? pointer.y / canvas.height : 0.5
-    simUniforms.uPointer.value.set(u, v)
 
     let drive = 0
     if (pointer.inside && pointer.speed > 40) {
@@ -421,25 +500,30 @@ export function createEngine(canvas: HTMLCanvasElement, params: Params): Engine 
       drive += Math.pow(speedN, 0.7) * (5 + params.strength * 9) * dt
     }
     if (pointer.click > 0) drive += 0.85 + params.strength * 0.5
+    if (reduceMotion) drive *= 0.5
 
+    // The wave is only stable at small steps, so a long frame takes several. Cap the
+    // simulated time per frame: after a hitch the wave runs a touch slow for one frame
+    // instead of spending 80 passes catching up, which made the next frame slow too.
     const maxStep = 1 / 400
-    let left = Math.max(dt, 1 / 400)
-    let first = true
-    let guard = 0
-    while (left > 1e-5 && guard < 80) {
-      const step = Math.min(maxStep, left)
+    const maxSteps = 16
+    const simTime = Math.min(Math.max(dt, maxStep), maxStep * maxSteps)
+    const steps = Math.max(1, Math.ceil(simTime / maxStep - 1e-6))
+    const step = simTime / steps
+    const active = drive > 0.0005 ? 1 : 0
+    for (let i = 0; i < steps; i++) {
+      // Spread the impulse along the path the pointer swept this frame.
+      const f = (i + 1) / steps
+      simUniforms.uPointer.value.set(u0 + (u1 - u0) * f, v0 + (v1 - v0) * f)
       simUniforms.uDt.value = step
-      simUniforms.uColorImpulse.value = first ? drive : 0
-      simUniforms.uActive.value = first && drive > 0.0005 ? 1 : 0
+      simUniforms.uColorImpulse.value = drive / steps
+      simUniforms.uActive.value = active
       simUniforms.uState.value = rtA.texture
       renderer.setRenderTarget(rtB)
       renderer.render(simScene, camera)
       const swap = rtA
       rtA = rtB
       rtB = swap
-      left -= step
-      first = false
-      guard += 1
     }
     renderer.setRenderTarget(null)
     viewUniforms.uFluid.value = rtA.texture
@@ -475,8 +559,12 @@ export function createEngine(canvas: HTMLCanvasElement, params: Params): Engine 
     target.set(L, aa, bb)
   }
 
-  function stepPresence(dt: number, lifeDt: number) {
-    const moving = pointer.inside && pointer.travel > 3
+  function stepPresence(dt: number, lifeDt: number, u0: number, v0: number, u: number, v: number) {
+    // Moving means a real move in the last few frames, faster than ~120 CSS px/s.
+    // Measured per second, not per frame, so 60 Hz and 120 Hz screens agree.
+    const dpr = canvas.width / Math.max(1, canvas.clientWidth || canvas.width)
+    const recent = pointer.movedThisFrame || performance.now() - pointer.movedAt < 45
+    const moving = pointer.inside && recent && pointer.speed / Math.max(dpr, 0.5) > 120
     const clicking = pointer.click > 0
     const burst = moving && idleFor > 0.35 ? 1 : 0
     if (!moving && !clicking) idleFor += dt
@@ -497,19 +585,25 @@ export function createEngine(canvas: HTMLCanvasElement, params: Params): Engine 
     presUniforms.uRadius.value = (0.04 + params.reveal * 0.09) * (burst ? 1.5 : 1) * 0.9
     presUniforms.uPaint.value = paint
     presUniforms.uWaveGain.value = wave
-    presUniforms.uDrag.value.set(moving ? pointer.vx : 0, moving ? pointer.vy : 0)
+    presUniforms.uDrag.value.set(moving && !reduceMotion ? pointer.vx : 0, moving && !reduceMotion ? pointer.vy : 0)
+    // The cursor's push on nearby tiles comes in fast and eases out over ~120 ms once
+    // the pointer stops, leaves, or the finger lifts, so a still pointer never stirs.
+    const stirTarget = (moving || clicking) && !reduceMotion ? 1 : 0
+    const tau = stirTarget > stir ? 0.03 : 0.12
+    stir += (stirTarget - stir) * (1 - Math.exp(-dt / tau))
+    if (stir < 0.001) stir = 0
+    presUniforms.uStir.value = stir
     presUniforms.uSeed.value = params.noiseSeed
     presUniforms.uTime.value = (performance.now() - t0) / 1000
     presUniforms.uTexel.value.set(1 / simW, 1 / simH)
     presUniforms.uResolution.value.set(canvas.width, canvas.height)
-    const u = canvas.width > 0 ? pointer.x / canvas.width : 0.5
-    const v = canvas.height > 0 ? pointer.y / canvas.height : 0.5
     const seconds = (performance.now() - t0) / 1000
     const sweep = Math.sin(seconds * 0.35) * 0.5 + 0.5
     const inkT = 0.2 + 0.68 * (sweep * 0.35 + u * 0.45 + v * 0.2)
     writeInk(presUniforms.uInk.value, inkT)
     writeInk(presUniforms.uCrestInk.value, inkT + 0.14)
     presUniforms.uPointer.value.set(u, v)
+    presUniforms.uPrevPointer.value.set(u0, v0)
     presUniforms.uFluid.value = rtA.texture
     presUniforms.uPresence.value = prA.texture
     renderer.setRenderTarget(prB)
@@ -521,6 +615,7 @@ export function createEngine(canvas: HTMLCanvasElement, params: Params): Engine 
     viewUniforms.uPresence.value = prA.texture
     pointer.click = 0
     pointer.travel = 0
+    pointer.movedThisFrame = false
   }
 
   function renderFrame(now: number) {
@@ -530,9 +625,18 @@ export function createEngine(canvas: HTMLCanvasElement, params: Params): Engine 
     lastTime = now
     if (canvas.width < 2 || canvas.height < 2) return
     updateUniforms(now)
-    stepFluid(dt)
+    settleVelocity(now, dt)
+    const u = pointer.x / canvas.width
+    const v = pointer.y / canvas.height
+    const u0 = hasPrev ? prevU : u
+    const v0 = hasPrev ? prevV : v
+    stepFluid(dt, u0, v0, u, v)
     stepWarp(lifeDt)
-    stepPresence(dt, lifeDt)
+    stepPresence(dt, lifeDt, u0, v0, u, v)
+    stepCells()
+    prevU = u
+    prevV = v
+    hasPrev = pointer.inside && pointer.primed
     renderer.setRenderTarget(null)
     renderer.render(viewScene, camera)
     afterRender?.()
@@ -542,6 +646,14 @@ export function createEngine(canvas: HTMLCanvasElement, params: Params): Engine 
       frames = 0
       fpsStamp = now
     }
+  }
+
+  /** Once the pointer has stopped, let its velocity fall to zero instead of keeping the last value. */
+  function settleVelocity(now: number, dt: number) {
+    if (pointer.movedThisFrame || now - pointer.movedAt < 45) return
+    const k = Math.exp(-dt / 0.08)
+    pointer.vx *= k
+    pointer.vy *= k
   }
 
   function loop(now: number) {
@@ -570,8 +682,17 @@ export function createEngine(canvas: HTMLCanvasElement, params: Params): Engine 
       const dy = y - pointer.y
       const dist = Math.hypot(dx, dy)
       pointer.travel += dist
-      pointer.vx = dx / Math.max(1, canvas.width) / dt
-      pointer.vy = dy / Math.max(1, canvas.height) / dt
+      // Smooth velocity over ~50 ms: raw per-event values are spiky, and they steer
+      // the ripple's stretch and the drag on the dye.
+      const rawVx = dx / Math.max(1, canvas.width) / dt
+      const rawVy = dy / Math.max(1, canvas.height) / dt
+      const blend = 1 - Math.exp(-dt / 0.05)
+      pointer.vx += (rawVx - pointer.vx) * blend
+      pointer.vy += (rawVy - pointer.vy) * blend
+      if (dist >= 0.4) {
+        pointer.movedAt = now
+        pointer.movedThisFrame = true
+      }
       if (dist < 0.4) {
         pointer.speed *= 0.85
         pointer.accel = 0
@@ -598,6 +719,9 @@ export function createEngine(canvas: HTMLCanvasElement, params: Params): Engine 
     pointer.buttons = 0
     pointer.accel = 0
     pointer.primed = false
+    pointer.movedAt = 0
+    pointer.movedThisFrame = false
+    hasPrev = false
   }
 
   function onLeave() {
@@ -741,6 +865,7 @@ export function createEngine(canvas: HTMLCanvasElement, params: Params): Engine 
       window.removeEventListener('resize', onResize)
       document.removeEventListener('fullscreenchange', onResize)
       observer.disconnect()
+      motionQuery?.removeEventListener('change', onMotionPref)
       clearMedia()
       atlas.dispose()
       rtA.dispose()
@@ -749,6 +874,9 @@ export function createEngine(canvas: HTMLCanvasElement, params: Params): Engine 
       prB.dispose()
       warpA.dispose()
       warpB.dispose()
+      cellRt.dispose()
+      cellMat.dispose()
+      copyMat.dispose()
       warpMat.dispose()
       presMat.dispose()
       dummyMedia.dispose()

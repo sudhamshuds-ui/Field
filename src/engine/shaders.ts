@@ -104,11 +104,19 @@ uniform float uWaveGain;
 uniform float uSeed;
 uniform float uTime;
 uniform vec2 uDrag;
+uniform vec2 uPrevPointer;
+uniform float uStir;
 uniform vec3 uInk;
 uniform vec3 uCrestInk;
 
 float hash21(vec2 p) {
   return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
+}
+
+// Steps below were tuned as "per frame" at 60 Hz. frames60 turns them into "per
+// second", so a 120 Hz screen paints and erodes at the same rate as a 60 Hz one.
+float frames60() {
+  return clamp(uDt * 60.0, 0.0, 3.0);
 }
 
 float coastAt(vec2 uv) {
@@ -130,7 +138,7 @@ vec4 advect(vec2 uv) {
   vec2 fromPtr = uv - uPointer;
   float pd = length(fromPtr);
   float local = exp(-(pd * pd) / (0.008 * 0.81));
-  vec2 push = pd > 1e-4 ? (fromPtr / pd) * 0.08 * local : vec2(0.0);
+  vec2 push = pd > 1e-4 ? (fromPtr / pd) * 0.08 * local * uStir : vec2(0.0);
   vec2 flow = (vec2(hR - hL, hU - hD) + push) * coastAt(uv) + uDrag * 0.35 * local;
   vec2 curl = vec2(-flow.y, flow.x) * 0.35;
   flow += curl;
@@ -147,17 +155,18 @@ vec4 advect(vec2 uv) {
   o[2] = vec2(0.0, ty);
   o[3] = vec2(0.0, -ty);
   float np = 0.0;
+  float k = frames60();
   for (int i = 0; i < 4; i++) {
     vec4 nb = texture(uPresence, src + o[i]);
     np += nb.r;
     vec4 nearDye = texture(uPresence, dyeSrc + o[i]);
-    acc += dyeOf(nearDye) * nearDye.r * 0.066;
-    w += nearDye.r * 0.066;
+    acc += dyeOf(nearDye) * nearDye.r * 0.066 * k;
+    w += nearDye.r * 0.066 * k;
     vec4 farDye = texture(uPresence, dyeSrc + o[i] * 3.0);
-    acc += dyeOf(farDye) * farDye.r * 0.04;
-    w += farDye.r * 0.04;
+    acc += dyeOf(farDye) * farDye.r * 0.04 * k;
+    w += farDye.r * 0.04 * k;
   }
-  float p = c.r * 0.9 + np * 0.025;
+  float p = mix(c.r, c.r * 0.9 + np * 0.025, k);
   vec3 dye = w > 1e-4 ? acc / w : dyeOf(dyeC);
   return vec4(p, dye);
 }
@@ -177,8 +186,13 @@ void main() {
   around *= 0.2;
   float room = mix(0.4, 1.0, 1.0 - smoothstep(0.32, 0.7, around));
 
-  vec2 dpx = (vUv - uPointer) * uResolution;
-  float dist = length(dpx) / max(uResolution.y, 1.0);
+  // Distance to the segment the pointer swept since the last frame, so a fast
+  // flick paints one continuous stroke instead of a row of separate dabs.
+  vec2 aspect = vec2(uResolution.x / max(uResolution.y, 1.0), 1.0);
+  vec2 pa = (vUv - uPrevPointer) * aspect;
+  vec2 ba = (uPointer - uPrevPointer) * aspect;
+  float along = clamp(dot(pa, ba) / max(dot(ba, ba), 1e-8), 0.0, 1.0);
+  float dist = length(pa - ba * along);
   float brush = exp(-(dist * dist) / max(uRadius * uRadius, 1e-5));
   float h = texture(uFluid, vUv).r;
   float hx = texture(uFluid, vUv + vec2(0.012, 0.0)).r - texture(uFluid, vUv - vec2(0.012, 0.0)).r;
@@ -189,8 +203,12 @@ void main() {
   float add = min((brush * uPaint * gate + ring * uWaveGain) * coast * room, 0.34);
   vec3 ink = mix(uInk, uCrestInk, clamp(ring * 1.4, 0.0, 1.0));
   float fresh = smoothstep(0.02, 0.1, add) * (1.0 - smoothstep(0.04, 0.22, s.r));
-  if (add > 0.015) dye = mix(dye, ink, clamp(fresh + add * 1.2, 0.0, 1.0));
-  p = clamp(p + add * (1.0 - p * 0.35), 0.0, 1.0);
+  float k = frames60();
+  if (add > 0.015) {
+    float take = clamp(fresh + add * 1.2, 0.0, 1.0);
+    dye = mix(dye, ink, 1.0 - pow(1.0 - take, k));
+  }
+  p = clamp(p + add * k * (1.0 - p * 0.35), 0.0, 1.0);
   if (p < 0.008) {
     p = 0.0;
     dye = vec3(0.0);
@@ -199,49 +217,15 @@ void main() {
 }
 `
 
-export const DISPLAY_FRAG = /* glsl */ `
-in vec2 vUv;
-out vec4 fragColor;
-
+/** Noise and the procedural field, shared by the per-tile pass and the display pass. */
+const FIELD_COMMON = /* glsl */ `
 uniform sampler2D uFluid;
-uniform sampler2D uWarp;
-uniform sampler2D uPresence;
-uniform sampler2D uAtlas;
-uniform sampler2D uMedia;
-
-uniform vec2 uResolution;
-uniform vec2 uOrigin;
-uniform vec2 uGridSize;
-uniform float uTile;
-uniform vec2 uPointer;
-
 uniform float uTime;
 uniform float uSeed;
 uniform float uNoiseIntensity;
 uniform float uNoiseScale;
 uniform float uNoiseSpeed;
 uniform float uPattern;
-uniform float uShift;
-
-uniform vec3 uStopColors[10];
-uniform float uStopPos[10];
-uniform vec3 uBackground;
-uniform vec3 uGapColor;
-uniform float uGap;
-uniform float uCutoff;
-
-uniform float uContent;
-uniform float uGlyphFrac;
-uniform float uGlyphPx;
-uniform float uScaleWithTile;
-uniform float uAutoContrast;
-uniform vec3 uTextColor;
-uniform float uSymbolBase;
-uniform float uSymbolCount;
-uniform float uHasMedia;
-uniform float uMediaBlend;
-uniform vec2 uMediaSize;
-uniform float uSlotCount;
 
 vec3 mod289(vec3 x) { return x - floor(x * (1.0 / 289.0)) * 289.0; }
 vec2 mod289(vec2 x) { return x - floor(x * (1.0 / 289.0)) * 289.0; }
@@ -331,29 +315,6 @@ float ridgedFbm(vec2 p) {
   return v / sum;
 }
 
-float luma(vec3 c) {
-  return dot(c, vec3(0.299, 0.587, 0.114));
-}
-
-vec3 toLinear(vec3 c) {
-  vec3 lo = c / 12.92;
-  vec3 hi = pow((c + 0.055) / 1.055, vec3(2.4));
-  return mix(hi, lo, step(c, vec3(0.04045)));
-}
-
-vec2 coverUv(vec2 uv) {
-  if (uMediaSize.x < 2.0 || uMediaSize.y < 2.0) return uv;
-  float ra = uResolution.x / max(uResolution.y, 1.0);
-  float ma = uMediaSize.x / uMediaSize.y;
-  vec2 scale = ma > ra ? vec2(ra / ma, 1.0) : vec2(1.0, ma / ra);
-  return (uv - 0.5) * scale + 0.5;
-}
-
-float mediaAt(vec2 uv) {
-  if (uHasMedia < 0.5) return 0.0;
-  return luma(texture(uMedia, coverUv(uv)).rgb);
-}
-
 vec2 fluidGrad(vec2 uv) {
   float dx = 0.007;
   float dy = 0.007;
@@ -362,10 +323,6 @@ vec2 fluidGrad(vec2 uv) {
   vec2 g = vec2(hx, hy);
   g *= smoothstep(0.002, 0.012, length(g));
   return g;
-}
-
-float fluidSample(vec2 uv) {
-  return clamp(texture(uFluid, uv).r, 0.0, 1.0);
 }
 
 float detailAt(vec2 p) {
@@ -389,6 +346,111 @@ float procedural(vec2 uv) {
   float detail = detailAt(p * uNoiseScale + vec2(t, t * 0.22) + seed);
   float n = mix(detail, shape, 0.5);
   return clamp((n - 0.5) * uNoiseIntensity + 0.5, 0.0, 1.0);
+}
+
+`
+
+/**
+ * One texel per tile. Works out each tile's scale and dye once per frame, so the
+ * display pass reads it instead of evaluating the noise for nine cells per pixel.
+ * Output: r = tile scale (0..1), gba = dye (OKLab).
+ */
+export const CELL_FRAG = /* glsl */ `
+in vec2 vUv;
+out vec4 fragColor;
+
+${FIELD_COMMON}
+uniform sampler2D uPresence;
+uniform vec2 uResolution;
+uniform vec2 uOrigin;
+uniform float uTile;
+uniform float uCutoff;
+
+void main() {
+  vec2 cid = floor(gl_FragCoord.xy);
+  vec2 rest = uOrigin + (cid + 0.5) * uTile;
+  vec2 cuv = rest / uResolution;
+  vec4 ink = texture(uPresence, cuv);
+  float n = procedural(cuv);
+  float fringe = smoothstep(0.18, 0.62, ink.r);
+  float bite = mix(smoothstep(uCutoff * 0.35, uCutoff + 0.15, n), 1.0, fringe);
+  float shaped = ink.r * bite;
+  float born = smoothstep(0.04, 0.22, ink.r);
+  float edge = edgeMask(cuv);
+  // Same start and end points as before, so a tile lives exactly as long. The power
+  // lifts the tail: the old curve spent the last seconds as specks under a fifth of
+  // full size; this one keeps the shrink even and finishes it cleanly.
+  float life = pow(smoothstep(0.07, 0.38, shaped), 0.4);
+  float sc = life * edge * born;
+  fragColor = vec4(sc, ink.gba);
+}
+`
+
+export const DISPLAY_FRAG = /* glsl */ `
+in vec2 vUv;
+out vec4 fragColor;
+
+${FIELD_COMMON}
+uniform sampler2D uCells;
+uniform ivec2 uCellCount;
+uniform sampler2D uWarp;
+uniform sampler2D uPresence;
+uniform sampler2D uAtlas;
+uniform sampler2D uMedia;
+
+uniform vec2 uResolution;
+uniform vec2 uOrigin;
+uniform vec2 uGridSize;
+uniform float uTile;
+uniform vec2 uPointer;
+
+uniform float uShift;
+
+uniform vec3 uStopColors[10];
+uniform float uStopPos[10];
+uniform vec3 uBackground;
+uniform vec3 uGapColor;
+uniform float uGap;
+uniform float uCutoff;
+
+uniform float uContent;
+uniform float uGlyphFrac;
+uniform float uGlyphPx;
+uniform float uScaleWithTile;
+uniform float uAutoContrast;
+uniform vec3 uTextColor;
+uniform float uSymbolBase;
+uniform float uSymbolCount;
+uniform float uHasMedia;
+uniform float uMediaBlend;
+uniform vec2 uMediaSize;
+uniform float uSlotCount;
+
+float luma(vec3 c) {
+  return dot(c, vec3(0.299, 0.587, 0.114));
+}
+
+vec3 toLinear(vec3 c) {
+  vec3 lo = c / 12.92;
+  vec3 hi = pow((c + 0.055) / 1.055, vec3(2.4));
+  return mix(hi, lo, step(c, vec3(0.04045)));
+}
+
+vec2 coverUv(vec2 uv) {
+  if (uMediaSize.x < 2.0 || uMediaSize.y < 2.0) return uv;
+  float ra = uResolution.x / max(uResolution.y, 1.0);
+  float ma = uMediaSize.x / uMediaSize.y;
+  vec2 scale = ma > ra ? vec2(ra / ma, 1.0) : vec2(1.0, ma / ra);
+  return (uv - 0.5) * scale + 0.5;
+}
+
+float mediaAt(vec2 uv) {
+  if (uHasMedia < 0.5) return 0.0;
+  return luma(texture(uMedia, coverUv(uv)).rgb);
+}
+
+float fluidSample(vec2 uv) {
+  return clamp(texture(uFluid, uv).r, 0.0, 1.0);
 }
 
 float colorField(vec2 uv) {
@@ -470,21 +532,15 @@ void main() {
   for (int j = -1; j <= 1; j++) {
     for (int i = -1; i <= 1; i++) {
       vec2 cid = id + vec2(float(i), float(j));
-      vec2 rest = uOrigin + (cid + 0.5) * uTile;
-      vec2 cuv = rest / uResolution;
+      ivec2 ci = ivec2(cid);
+      if (ci.x < 0 || ci.y < 0 || ci.x >= uCellCount.x || ci.y >= uCellCount.y) continue;
+      vec4 cell = texelFetch(uCells, ci, 0);
+      float sc = cell.r;
+      if (sc < 0.02) continue;
       float x0 = colEdge(cid.x, cid.y);
       float x1 = colEdge(cid.x + 1.0, cid.y);
       float y0 = rowEdge(cid.y, cid.x);
       float y1 = rowEdge(cid.y + 1.0, cid.x);
-      vec4 ink = texture(uPresence, cuv);
-      float n = procedural(cuv);
-      float fringe = smoothstep(0.18, 0.62, ink.r);
-      float bite = mix(smoothstep(uCutoff * 0.35, uCutoff + 0.15, n), 1.0, fringe);
-      float shaped = ink.r * bite;
-      float born = smoothstep(0.04, 0.22, ink.r);
-      float edge = edgeMask(cuv);
-      float sc = smoothstep(0.07, 0.38, shaped) * edge * born;
-      if (sc < 0.02) continue;
       float pad = 0.51;
       float hw = max(x1 - x0 - pad * 2.0, 0.0) * 0.5 * sc;
       float hh = max(y1 - y0 - pad * 2.0, 0.0) * 0.5 * sc;
@@ -499,7 +555,7 @@ void main() {
         center = moved;
         halfExt = ext;
         drive = 1.0;
-        dye = ink.gba;
+        dye = cell.gba;
         hit = true;
       }
     }
@@ -611,5 +667,15 @@ void main() {
   s.y = mix(prev.y, target.y, abs(target.y) > abs(prev.y) ? rise : fall);
   if (length(s) < 1e-5) s = vec2(0.0);
   fragColor = vec4(s, 0.0, 1.0);
+}
+`
+
+/** Carries a state buffer across a resize, so going fullscreen keeps the picture. */
+export const COPY_FRAG = /* glsl */ `
+in vec2 vUv;
+out vec4 fragColor;
+uniform sampler2D uSrc;
+void main() {
+  fragColor = texture(uSrc, vUv);
 }
 `
