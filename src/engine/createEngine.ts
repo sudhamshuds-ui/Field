@@ -25,10 +25,10 @@ import {
 } from 'three'
 import { colorToRgb } from '../lib/color.ts'
 import { download, stamp } from '../lib/download.ts'
-import { PALETTES, paletteStops, type Params } from '../params.ts'
+import { PALETTES, type Params } from '../params.ts'
 import { srgbToOklab } from '../lib/color.ts'
 import { GlyphAtlas, SLOT_COUNT, SYMBOL_BASE, SYMBOL_COUNT } from './glyphAtlas.ts'
-import { CELL_FRAG, COPY_FRAG, DISPLAY_FRAG, PRESENCE_FRAG, SIM_FRAG, VERT, WARP_FRAG } from './shaders.ts'
+import { CELL_FRAG, COPY_FRAG, COVERAGE_FRAG, DISPLAY_FRAG, PRESENCE_FRAG, SIM_FRAG, VERT, WARP_FRAG } from './shaders.ts'
 
 export type Engine = {
   canvas: HTMLCanvasElement
@@ -144,6 +144,9 @@ export function createEngine(canvas: HTMLCanvasElement, params: Params): Engine 
     uDrag: { value: new Vector2() },
     uPrevPointer: { value: new Vector2(0.5, 0.5) },
     uStir: { value: 0 },
+    uCoverage: { value: null as TextureType | null },
+    /** Share of the screen that may be lit before new paint thins out. */
+    uBudget: { value: 0.5 },
     uInk: { value: new Vector3(0.6, 0.0, 0.0) },
     uCrestInk: { value: new Vector3(0.7, 0.05, -0.02) },
   }
@@ -205,7 +208,9 @@ export function createEngine(canvas: HTMLCanvasElement, params: Params): Engine 
     uMediaSize: { value: new Vector2(1, 1) },
     uSlotCount: { value: SLOT_COUNT },
     uCells: { value: null as TextureType | null },
-    uCellCount: { value: [1, 1] as [number, number] },
+    uCellCount: { value: [2, 2] as [number, number] },
+    /** A tile whose quarters are all at least this big draws whole; below, it splits. */
+    uSplitAt: { value: 0.62 },
   }
   const viewMat = new ShaderMaterial({
     glslVersion: GLSL3,
@@ -234,6 +239,9 @@ export function createEngine(canvas: HTMLCanvasElement, params: Params): Engine 
     uNoiseScale: viewUniforms.uNoiseScale,
     uNoiseSpeed: viewUniforms.uNoiseSpeed,
     uPattern: viewUniforms.uPattern,
+    uStopLab: { value: Array.from({ length: 10 }, () => new Vector3()) },
+    /** How much a stroke's own ink tints the flowing palette colour. */
+    uDyeMix: { value: 0.35 },
   }
   const cellMat = new ShaderMaterial({
     glslVersion: GLSL3,
@@ -247,6 +255,19 @@ export function createEngine(canvas: HTMLCanvasElement, params: Params): Engine 
   })
   const cellScene = new Scene()
   cellScene.add(new Mesh(geometry, cellMat))
+
+  const coverageUniforms = { uPresence: { value: null as TextureType | null } }
+  const coverageMat = new ShaderMaterial({
+    glslVersion: GLSL3,
+    vertexShader: VERT,
+    fragmentShader: COVERAGE_FRAG,
+    uniforms: coverageUniforms,
+    depthTest: false,
+    depthWrite: false,
+    toneMapped: false,
+  })
+  const coverageScene = new Scene()
+  coverageScene.add(new Mesh(geometry, coverageMat))
 
   const copyUniforms = { uSrc: { value: null as TextureType | null } }
   const copyMat = new ShaderMaterial({
@@ -274,7 +295,10 @@ export function createEngine(canvas: HTMLCanvasElement, params: Params): Engine 
   let simH = 32
   let cellCols = 1
   let cellRows = 1
-  let cellRt = makeTarget(1, 1, simType, true)
+  let cellRt = makeTarget(2, 2, simType, true)
+  const coverageRt = makeTarget(1, 1, simType, true)
+  clearTarget(coverageRt)
+  presUniforms.uCoverage.value = coverageRt.texture
   clearTarget(rtA)
   clearTarget(rtB)
   clearTarget(prA)
@@ -404,8 +428,16 @@ export function createEngine(canvas: HTMLCanvasElement, params: Params): Engine 
     cellCols = cols
     cellRows = rows
     cellRt.dispose()
-    cellRt = makeTarget(cols, rows, simType, true)
-    viewUniforms.uCellCount.value = [cols, rows]
+    // Two sub-cells per tile on each axis: a tile on a rim can split into four.
+    cellRt = makeTarget(cols * 2, rows * 2, simType, true)
+    viewUniforms.uCellCount.value = [cols * 2, rows * 2]
+  }
+
+  function stepCoverage() {
+    coverageUniforms.uPresence.value = prA.texture
+    renderer.setRenderTarget(coverageRt)
+    renderer.render(coverageScene, camera)
+    renderer.setRenderTarget(null)
   }
 
   function stepCells() {
@@ -456,7 +488,7 @@ export function createEngine(canvas: HTMLCanvasElement, params: Params): Engine 
     viewUniforms.uNoiseSpeed.value = 0.025 + params.speed * 0.08
     viewUniforms.uPattern.value = params.pattern === 'worley' ? 1 : params.pattern === 'ridged' ? 2 : 0
     // Reduced motion: tiles hold their place (no mesh stretch); spawn and colour stay.
-    viewUniforms.uShift.value = reduceMotion ? 0 : 0.8 + params.strength * 1.8
+    viewUniforms.uShift.value = reduceMotion ? 0 : (0.8 + params.strength * 1.8) * 1.3
     viewUniforms.uGap.value = Math.max(0, params.gap) * dpr
     viewUniforms.uCutoff.value = params.cutoff
     viewUniforms.uContent.value =
@@ -468,11 +500,13 @@ export function createEngine(canvas: HTMLCanvasElement, params: Params): Engine 
     viewUniforms.uTextColor.value.set(1, 1, 1)
     viewUniforms.uBackground.value.set(0, 0, 0)
     viewUniforms.uGapColor.value.set(0, 0, 0)
-    const stops = paletteStops(params.palette)
+    // Walk the whole palette evenly into ten stops (some palettes have more than ten).
     for (let i = 0; i < 10; i++) {
-      const stop = stops[Math.min(i, stops.length - 1)]
-      setRgb(stopColors[i], stop.color)
-      stopPos[i] = stop.pos
+      const rgb = samplePalette(params.palette, i / 9)
+      stopColors[i].set(rgb[0], rgb[1], rgb[2])
+      stopPos[i] = i / 9
+      const [L, a, b] = srgbToOklab(rgb)
+      cellUniforms.uStopLab.value[i].set(L, a, b)
     }
     viewUniforms.uMediaBlend.value = params.mediaBlend
     if (mediaVideo && mediaTex) {
@@ -485,7 +519,9 @@ export function createEngine(canvas: HTMLCanvasElement, params: Params): Engine 
     if (pointer.speed < 30) pointer.speed = 0
     const smooth = clamp01(params.smoothness)
     const waveSpeed = 210 + params.speed * 55
-    simUniforms.uDamp.value = 0.9 + (1 - smooth) * 0.8
+    // Edges reflect now instead of absorbing, so damping carries all the settling:
+    // a ripple bounces off the frame once or twice, then calms to zero.
+    simUniforms.uDamp.value = 1.25 + (1 - smooth) * 0.8
     simUniforms.uC2.value = waveSpeed * waveSpeed
     simUniforms.uBlur.value = 0.045
     simUniforms.uRadius.value = 0.016 + smooth * 0.008
@@ -543,19 +579,8 @@ export function createEngine(canvas: HTMLCanvasElement, params: Params): Engine 
   }
 
   function writeInk(target: Vector3, t: number) {
-    const colors = PALETTES[params.palette] ?? PALETTES.reference
     const wrapped = ((t % 1) + 1) % 1
-    const x = wrapped * (colors.length - 1)
-    const i = Math.min(colors.length - 2, Math.floor(x))
-    const f = x - i
-    const a = colorToRgb(colors[i])
-    const b = colorToRgb(colors[i + 1])
-    const rgb: [number, number, number] = [
-      a[0] + (b[0] - a[0]) * f,
-      a[1] + (b[1] - a[1]) * f,
-      a[2] + (b[2] - a[2]) * f,
-    ]
-    const [L, aa, bb] = srgbToOklab(rgb)
+    const [L, aa, bb] = srgbToOklab(samplePalette(params.palette, wrapped))
     target.set(L, aa, bb)
   }
 
@@ -582,7 +607,7 @@ export function createEngine(canvas: HTMLCanvasElement, params: Params): Engine 
     presUniforms.uDt.value = dt
     presUniforms.uLifeDt.value = lifeDt
     presUniforms.uPersist.value = 16 + params.persistence * 44
-    presUniforms.uRadius.value = (0.04 + params.reveal * 0.09) * (burst ? 1.5 : 1) * 0.9
+    presUniforms.uRadius.value = (0.04 + params.reveal * 0.09) * (burst ? 1.5 : 1) * 1.15
     presUniforms.uPaint.value = paint
     presUniforms.uWaveGain.value = wave
     presUniforms.uDrag.value.set(moving && !reduceMotion ? pointer.vx : 0, moving && !reduceMotion ? pointer.vy : 0)
@@ -633,6 +658,7 @@ export function createEngine(canvas: HTMLCanvasElement, params: Params): Engine 
     stepFluid(dt, u0, v0, u, v)
     stepWarp(lifeDt)
     stepPresence(dt, lifeDt, u0, v0, u, v)
+    stepCoverage()
     stepCells()
     prevU = u
     prevV = v
@@ -876,6 +902,8 @@ export function createEngine(canvas: HTMLCanvasElement, params: Params): Engine 
       warpB.dispose()
       cellRt.dispose()
       cellMat.dispose()
+      coverageRt.dispose()
+      coverageMat.dispose()
       copyMat.dispose()
       warpMat.dispose()
       presMat.dispose()
@@ -970,9 +998,15 @@ export function createEngine(canvas: HTMLCanvasElement, params: Params): Engine 
   return engine
 }
 
-function setRgb(target: Vector3, color: unknown) {
-  const [r, g, b] = colorToRgb(color)
-  target.set(r, g, b)
+/** Colour at t (0..1) along a palette, interpolated in sRGB between its stops. */
+function samplePalette(id: Params['palette'], t: number): [number, number, number] {
+  const colors = PALETTES[id] ?? PALETTES.reference
+  const x = Math.min(1, Math.max(0, t)) * (colors.length - 1)
+  const i = Math.min(colors.length - 2, Math.floor(x))
+  const f = x - i
+  const a = colorToRgb(colors[i])
+  const b = colorToRgb(colors[i + 1])
+  return [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f, a[2] + (b[2] - a[2]) * f]
 }
 
 function clamp01(n: number) {

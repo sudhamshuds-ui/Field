@@ -41,9 +41,10 @@ float impulseAt(vec2 uv) {
   return exp(-(along * along) / (ra * ra) - (across * across) / (rb * rb));
 }
 
+// Mirror at the frame: a sample past the edge reads the edge itself, so the wave
+// has no slope across the border and reflects back instead of being absorbed.
 float sampleH(vec2 uv) {
-  if (uv.x <= 0.0 || uv.y <= 0.0 || uv.x >= 1.0 || uv.y >= 1.0) return 0.0;
-  return texture(uState, uv).r;
+  return texture(uState, clamp(uv, uTexel * 0.5, 1.0 - uTexel * 0.5)).r;
 }
 
 void main() {
@@ -59,18 +60,13 @@ void main() {
   float avg = (hL + hR + hD + hU) * 0.25;
   float hb = mix(h, avg, uBlur);
   float lap = (hL + hR + hD + hU) - 4.0 * hb;
-  float rim = min(min(vUv.x, 1.0 - vUv.x), min(vUv.y, 1.0 - vUv.y));
-  float coast = 1.0 - smoothstep(0.58, 1.0, 1.0 - 2.0 * rim);
-  vel += lap * uC2 * uDt * coast;
+  vel += lap * uC2 * uDt;
   vel *= exp(-uDamp * uDt);
-  float drag = exp(-uDt * (1.0 - coast) * 10.0);
-  vel *= drag;
   h = hb + vel * uDt;
 
   float g = impulseAt(vUv);
   float room = 1.0 - smoothstep(0.55, 0.95, abs(h));
-  h += g * uColorImpulse * uActive * room * coast;
-  h *= drag;
+  h += g * uColorImpulse * uActive * room;
   h = clamp(h, -1.0, 1.0);
   vel = clamp(vel, -5.0, 5.0);
   if (abs(h) < 0.01 && abs(vel) < 0.08 && abs(lap) < 0.04) {
@@ -106,6 +102,8 @@ uniform float uTime;
 uniform vec2 uDrag;
 uniform vec2 uPrevPointer;
 uniform float uStir;
+uniform sampler2D uCoverage;
+uniform float uBudget;
 uniform vec3 uInk;
 uniform vec3 uCrestInk;
 
@@ -117,11 +115,6 @@ float hash21(vec2 p) {
 // second", so a 120 Hz screen paints and erodes at the same rate as a 60 Hz one.
 float frames60() {
   return clamp(uDt * 60.0, 0.0, 3.0);
-}
-
-float coastAt(vec2 uv) {
-  float rim = min(min(uv.x, 1.0 - uv.x), min(uv.y, 1.0 - uv.y));
-  return 1.0 - smoothstep(0.58, 1.0, 1.0 - 2.0 * rim);
 }
 
 vec3 dyeOf(vec4 s) {
@@ -139,7 +132,7 @@ vec4 advect(vec2 uv) {
   float pd = length(fromPtr);
   float local = exp(-(pd * pd) / (0.008 * 0.81));
   vec2 push = pd > 1e-4 ? (fromPtr / pd) * 0.08 * local * uStir : vec2(0.0);
-  vec2 flow = (vec2(hR - hL, hU - hD) + push) * coastAt(uv) + uDrag * 0.35 * local;
+  vec2 flow = vec2(hR - hL, hU - hD) + push + uDrag * 0.35 * local;
   vec2 curl = vec2(-flow.y, flow.x) * 0.35;
   flow += curl;
   vec2 delta = flow * uDt * 2.4;
@@ -173,9 +166,13 @@ vec4 advect(vec2 uv) {
 
 void main() {
   vec4 s = advect(vUv);
-  float coast = coastAt(vUv);
-  float p = s.r * exp(-uDt / max(uPersist, 0.5)) * exp(-uDt * (1.0 - coast) * 3.2);
-  p *= exp(-uLifeDt / 4.15);
+  // Coverage budget: the share of the screen that is lit, measured last frame. Shapes
+  // may be large and solid, but once the screen passes its budget new paint thins out
+  // and older tiles die a little sooner, so it never settles into one static grid.
+  float coverage = texture(uCoverage, vec2(0.5)).r;
+  float pressure = smoothstep(uBudget - 0.12, uBudget + 0.1, coverage);
+  float p = s.r * exp(-uDt / max(uPersist, 0.5));
+  p *= exp(-uLifeDt / 4.15) * exp(-uLifeDt * pressure * 0.5);
   vec3 dye = s.gba;
 
   float around = texture(uPresence, vUv).r;
@@ -184,7 +181,7 @@ void main() {
   around += texture(uPresence, vUv + vec2(0.0, uTexel.y * 3.0)).r;
   around += texture(uPresence, vUv - vec2(0.0, uTexel.y * 3.0)).r;
   around *= 0.2;
-  float room = mix(0.4, 1.0, 1.0 - smoothstep(0.32, 0.7, around));
+  float room = mix(0.75, 1.0, 1.0 - smoothstep(0.45, 0.85, around)) * (1.0 - 0.85 * pressure);
 
   // Distance to the segment the pointer swept since the last frame, so a fast
   // flick paints one continuous stroke instead of a row of separate dabs.
@@ -198,9 +195,9 @@ void main() {
   float hx = texture(uFluid, vUv + vec2(0.012, 0.0)).r - texture(uFluid, vUv - vec2(0.012, 0.0)).r;
   float hy = texture(uFluid, vUv + vec2(0.0, 0.012)).r - texture(uFluid, vUv - vec2(0.0, 0.012)).r;
   float ring = smoothstep(0.035, 0.08, length(vec2(hx, hy))) * smoothstep(0.1, 0.24, abs(h));
-  vec2 cell = floor(gl_FragCoord.xy / 11.0);
-  float gate = max(step(0.52, hash21(cell + vec2(uSeed))), smoothstep(uRadius * 0.7, uRadius * 0.15, dist));
-  float add = min((brush * uPaint * gate + ring * uWaveGain) * coast * room, 0.34);
+  // One smooth brush, no random gating: strokes form round, liquid shapes whose
+  // rims fall off gradually, and the per-tile pass turns that falloff into a graded rim.
+  float add = min((brush * uPaint + ring * uWaveGain) * room, 0.34);
   vec3 ink = mix(uInk, uCrestInk, clamp(ring * 1.4, 0.0, 1.0));
   float fresh = smoothstep(0.02, 0.1, add) * (1.0 - smoothstep(0.04, 0.22, s.r));
   float k = frames60();
@@ -331,10 +328,11 @@ float detailAt(vec2 p) {
   return ridgedFbm(p);
 }
 
+// Tiles run full size to the frame; only the outermost sliver eases off.
 float edgeMask(vec2 uv) {
   vec2 q = abs(uv - vec2(0.5)) * 2.0;
   float r = max(q.x, q.y);
-  return 1.0 - smoothstep(0.58, 1.0, r);
+  return 1.0 - smoothstep(0.985, 1.02, r);
 }
 
 float procedural(vec2 uv) {
@@ -351,9 +349,11 @@ float procedural(vec2 uv) {
 `
 
 /**
- * One texel per tile. Works out each tile's scale and dye once per frame, so the
- * display pass reads it instead of evaluating the noise for nine cells per pixel.
- * Output: r = tile scale (0..1), gba = dye (OKLab).
+ * One texel per quarter tile (each tile is a 2x2 block of sub-cells). Works out each
+ * sub-cell's scale and flat colour once per frame, so the display pass only reads it.
+ * A tile whose four quarters are all well inside a shape draws whole; near a rim it
+ * splits once into four, so the edge of a shape steps down in size like a mesh.
+ * Output: r = scale (0..1), gba = colour (OKLab).
  */
 export const CELL_FRAG = /* glsl */ `
 in vec2 vUv;
@@ -364,25 +364,70 @@ uniform sampler2D uPresence;
 uniform vec2 uResolution;
 uniform vec2 uOrigin;
 uniform float uTile;
-uniform float uCutoff;
+uniform vec3 uStopLab[10];
+uniform float uDyeMix;
+
+float broad(vec2 p) {
+  return (snoise(p) * 0.68 + snoise(p * 2.07 + vec2(3.7, 1.3)) * 0.32) * 0.5 + 0.5;
+}
+
+vec3 paletteLab(float t) {
+  float x = clamp(t, 0.0, 1.0) * 9.0;
+  float i = min(floor(x), 8.0);
+  float k = x - i;
+  k = k * k * (3.0 - 2.0 * k);
+  vec3 a = uStopLab[0];
+  vec3 b = uStopLab[1];
+  for (int j = 0; j < 9; j++) {
+    if (float(j) == i) {
+      a = uStopLab[j];
+      b = uStopLab[j + 1];
+    }
+  }
+  return mix(a, b, k);
+}
 
 void main() {
-  vec2 cid = floor(gl_FragCoord.xy);
-  vec2 rest = uOrigin + (cid + 0.5) * uTile;
+  vec2 sid = floor(gl_FragCoord.xy);
+  vec2 rest = uOrigin + (sid + 0.5) * (uTile * 0.5);
   vec2 cuv = rest / uResolution;
   vec4 ink = texture(uPresence, cuv);
-  float n = procedural(cuv);
-  float fringe = smoothstep(0.18, 0.62, ink.r);
-  float bite = mix(smoothstep(uCutoff * 0.35, uCutoff + 0.15, n), 1.0, fringe);
-  float shaped = ink.r * bite;
+  float seed = uSeed * 0.017;
+
+  // Scale: a smooth function of how much paint is here, so a shape's rim is a band of
+  // tiles stepping down in size. A slow, large wobble keeps rims organic, not ragged.
+  float wob = snoise(cuv * 2.2 + vec2(seed, uTime * 0.03)) * 0.035 * smoothstep(0.02, 0.12, ink.r);
+  float shaped = ink.r + wob;
   float born = smoothstep(0.04, 0.22, ink.r);
-  float edge = edgeMask(cuv);
-  // Same start and end points as before, so a tile lives exactly as long. The power
-  // lifts the tail: the old curve spent the last seconds as specks under a fifth of
-  // full size; this one keeps the shrink even and finishes it cleanly.
   float life = pow(smoothstep(0.07, 0.38, shaped), 0.4);
-  float sc = life * edge * born;
-  fragColor = vec4(sc, ink.gba);
+  float sc = life * born * edgeMask(cuv);
+
+  // Colour: one flat colour per tile, read from a slowly flowing, marbled palette
+  // field. Ripples drag that field, so tiles change colour as a wave passes and a
+  // large shape always holds a gradient instead of one flat colour.
+  vec2 g = fluidGrad(cuv);
+  float t = uTime;
+  vec2 q = cuv * vec2(uResolution.x / max(uResolution.y, 1.0), 1.0);
+  // Broad, low-frequency marbling: a few colour bands per screen, so neighbouring
+  // tiles differ a little and the gradient reads across many tiles.
+  vec2 w = vec2(
+    broad(q * 0.9 + vec2(seed, t * 0.05)),
+    broad(q * 0.9 + vec2(5.2 + seed, 1.7 - t * 0.045))
+  );
+  float v = broad(q * 0.75 + (w - 0.5) * 1.5 + g * 2.5 + vec2(t * 0.03, -t * 0.02));
+  v = clamp((v - 0.5) * 1.6 + 0.47, 0.0, 1.0);
+  // Skip the near-black first stop (shapes should glow, not show holes) and the palest
+  // last one (white numbers need a tile to sit on).
+  vec3 lab = paletteLab(mix(0.14, 0.9, v));
+  // The ink a stroke laid down tints the field, so each gesture still adds its colour.
+  lab = mix(lab, ink.gba, uDyeMix * smoothstep(0.1, 0.5, ink.r));
+
+  // Ripple ring: tiles darken as the travelling crest and the trough behind it pass.
+  float h = texture(uFluid, cuv).r;
+  float shade = smoothstep(0.02, 0.09, length(g)) * 0.36 + smoothstep(0.04, 0.3, -h) * 0.24;
+  lab.x *= 1.0 - clamp(shade, 0.0, 0.55);
+
+  fragColor = vec4(sc, lab);
 }
 `
 
@@ -393,6 +438,7 @@ out vec4 fragColor;
 ${FIELD_COMMON}
 uniform sampler2D uCells;
 uniform ivec2 uCellCount;
+uniform float uSplitAt;
 uniform sampler2D uWarp;
 uniform sampler2D uPresence;
 uniform sampler2D uAtlas;
@@ -500,7 +546,9 @@ float colEdge(float col, float row) {
   float x = uOrigin.x + col * uTile;
   float y = uOrigin.y + (row + 0.5) * uTile;
   vec2 uv = vec2(x, y) / max(uResolution, vec2(1.0));
-  float push = texture(uWarp, uv).r * uShift * uTile * 8.0 * edgeMask(uv);
+  // The outer frame stays put, so the mesh is anchored to the screen edge.
+  float pin = smoothstep(0.0, uTile, x) * smoothstep(0.0, uTile, uResolution.x - x);
+  float push = texture(uWarp, uv).r * uShift * uTile * 8.0 * pin;
   float cap = uTile * 0.42;
   return x + clamp(push, -cap, cap);
 }
@@ -509,7 +557,8 @@ float rowEdge(float row, float col) {
   float y = uOrigin.y + row * uTile;
   float x = uOrigin.x + (col + 0.5) * uTile;
   vec2 uv = vec2(x, y) / max(uResolution, vec2(1.0));
-  float push = texture(uWarp, uv).g * uShift * uTile * 8.0 * edgeMask(uv);
+  float pin = smoothstep(0.0, uTile, y) * smoothstep(0.0, uTile, uResolution.y - y);
+  float push = texture(uWarp, uv).g * uShift * uTile * 8.0 * pin;
   float cap = uTile * 0.42;
   return y + clamp(push, -cap, cap);
 }
@@ -532,20 +581,42 @@ void main() {
   for (int j = -1; j <= 1; j++) {
     for (int i = -1; i <= 1; i++) {
       vec2 cid = id + vec2(float(i), float(j));
-      ivec2 ci = ivec2(cid);
-      if (ci.x < 0 || ci.y < 0 || ci.x >= uCellCount.x || ci.y >= uCellCount.y) continue;
-      vec4 cell = texelFetch(uCells, ci, 0);
-      float sc = cell.r;
-      if (sc < 0.02) continue;
+      ivec2 sb = ivec2(cid) * 2;
+      if (sb.x < 0 || sb.y < 0 || sb.x + 1 >= uCellCount.x || sb.y + 1 >= uCellCount.y) continue;
+      vec4 c00 = texelFetch(uCells, sb, 0);
+      vec4 c10 = texelFetch(uCells, sb + ivec2(1, 0), 0);
+      vec4 c01 = texelFetch(uCells, sb + ivec2(0, 1), 0);
+      vec4 c11 = texelFetch(uCells, sb + ivec2(1, 1), 0);
+      float lo = min(min(c00.r, c10.r), min(c01.r, c11.r));
+      float hi = max(max(c00.r, c10.r), max(c01.r, c11.r));
+      if (hi < 0.02) continue;
       float x0 = colEdge(cid.x, cid.y);
       float x1 = colEdge(cid.x + 1.0, cid.y);
       float y0 = rowEdge(cid.y, cid.x);
       float y1 = rowEdge(cid.y + 1.0, cid.x);
+      // Inside a shape the tile draws whole. On a rim it splits once into four quarters
+      // of its own deformed cell, each sized by its own paint, so the mesh stays joined.
+      vec4 cell;
+      vec2 bmin = vec2(x0, y0);
+      vec2 bmax = vec2(x1, y1);
+      if (lo >= uSplitAt) {
+        cell = (c00 + c10 + c01 + c11) * 0.25;
+      } else {
+        float xm = (x0 + x1) * 0.5;
+        float ym = (y0 + y1) * 0.5;
+        bool right = frag.x >= xm;
+        bool up = frag.y >= ym;
+        cell = right ? (up ? c11 : c10) : (up ? c01 : c00);
+        bmin = vec2(right ? xm : x0, up ? ym : y0);
+        bmax = vec2(right ? x1 : xm, up ? y1 : ym);
+      }
+      float sc = cell.r;
+      if (sc < 0.02) continue;
       float pad = 0.51;
-      float hw = max(x1 - x0 - pad * 2.0, 0.0) * 0.5 * sc;
-      float hh = max(y1 - y0 - pad * 2.0, 0.0) * 0.5 * sc;
+      float hw = max(bmax.x - bmin.x - pad * 2.0, 0.0) * 0.5 * sc;
+      float hh = max(bmax.y - bmin.y - pad * 2.0, 0.0) * 0.5 * sc;
       if (hw < 0.2 || hh < 0.2) continue;
-      vec2 moved = vec2((x0 + x1) * 0.5, (y0 + y1) * 0.5);
+      vec2 moved = (bmin + bmax) * 0.5;
       vec2 ext = vec2(hw, hh);
       vec2 d = abs(frag - moved);
       if (d.x > ext.x || d.y > ext.y) continue;
@@ -576,9 +647,8 @@ void main() {
     return;
   }
 
-  vec2 fieldUv = clamp(frag / uResolution, vec2(0.002), vec2(0.998));
-  vec4 fieldInk = texture(uPresence, fieldUv);
-  vec3 fieldDye = fieldInk.r > 0.02 ? fieldInk.gba : dye;
+  // One flat colour per tile; the per-tile pass keeps it moving.
+  vec3 fieldDye = dye;
   vec3 tileColor = oklabToSrgb(fieldDye);
   float micro = snoise(uv * uNoiseScale * 3.2 + uSeed + 4.2) * 0.5 + 0.5;
   float numField = clamp(fieldDye.x * 0.85 + micro * 0.15, 0.0, 1.0);
@@ -667,6 +737,22 @@ void main() {
   s.y = mix(prev.y, target.y, abs(target.y) > abs(prev.y) ? rise : fall);
   if (length(s) < 1e-5) s = vec2(0.0);
   fragColor = vec4(s, 0.0, 1.0);
+}
+`
+
+/** One pixel: the share of the screen that is lit, sampled on a coarse grid. */
+export const COVERAGE_FRAG = /* glsl */ `
+out vec4 fragColor;
+uniform sampler2D uPresence;
+void main() {
+  float lit = 0.0;
+  for (int y = 0; y < 18; y++) {
+    for (int x = 0; x < 32; x++) {
+      vec2 uv = (vec2(float(x), float(y)) + 0.5) / vec2(32.0, 18.0);
+      lit += smoothstep(0.06, 0.2, texture(uPresence, uv).r);
+    }
+  }
+  fragColor = vec4(lit / (32.0 * 18.0), 0.0, 0.0, 1.0);
 }
 `
 
