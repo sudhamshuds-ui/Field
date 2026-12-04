@@ -197,7 +197,10 @@ void main() {
   float ring = smoothstep(0.035, 0.08, length(vec2(hx, hy))) * smoothstep(0.1, 0.24, abs(h));
   // One smooth brush, no random gating: strokes form round, liquid shapes whose
   // rims fall off gradually, and the per-tile pass turns that falloff into a graded rim.
-  float add = min((brush * uPaint + ring * uWaveGain) * room, 0.34);
+  // A crest reveals tiles only near the pointer. Ripples now bounce around the whole
+  // frame, and without this falloff every passing crest left a haze of faint paint.
+  float nearPtr = exp(-(dist * dist) / (0.28 * 0.28));
+  float add = min((brush * uPaint + ring * uWaveGain * nearPtr) * room, 0.34);
   vec3 ink = mix(uInk, uCrestInk, clamp(ring * 1.4, 0.0, 1.0));
   float fresh = smoothstep(0.02, 0.1, add) * (1.0 - smoothstep(0.04, 0.22, s.r));
   float k = frames60();
@@ -399,7 +402,9 @@ void main() {
   float wob = snoise(cuv * 2.2 + vec2(seed, uTime * 0.03)) * 0.035 * smoothstep(0.02, 0.12, ink.r);
   float shaped = ink.r + wob;
   float born = smoothstep(0.04, 0.22, ink.r);
-  float life = pow(smoothstep(0.07, 0.38, shaped), 0.4);
+  // Faint paint stays hidden, so a shape's rim is a narrow graded band rather than a
+  // wide field of dots. Tiles then shrink evenly over the rest of their life.
+  float life = pow(smoothstep(0.13, 0.38, shaped), 0.6);
   float sc = life * born * edgeMask(cuv);
 
   // Colour: one flat colour per tile, read from a slowly flowing, marbled palette
