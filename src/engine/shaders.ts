@@ -109,6 +109,7 @@ uniform vec2 uPrevPointer;
 uniform float uStir;
 uniform sampler2D uCoverage;
 uniform float uBudget;
+uniform float uTilePx;
 uniform vec3 uInk;
 uniform vec3 uCrestInk;
 
@@ -177,7 +178,22 @@ void main() {
   float coverage = texture(uCoverage, vec2(0.5)).r;
   float pressure = smoothstep(uBudget - 0.12, uBudget + 0.1, coverage);
   float p = s.r * exp(-uDt / max(uPersist, 0.5));
-  p *= exp(-uLifeDt / 4.15) * exp(-uLifeDt * pressure * 0.5);
+  // Death works from the rim inward. Paint with little paint around it (the rim of a
+  // shape) fades fast; paint deep inside fades slowly. As the rim goes, the next ring
+  // becomes the rim, so a shape recedes like the reference instead of every tile
+  // shrinking at once into a uniform grid of dots.
+  vec2 reach = vec2(uTilePx * 2.0) / max(uResolution, vec2(1.0));
+  float a8 = 0.0;
+  for (int i = 0; i < 8; i++) {
+    float ang = float(i) * 0.7853982;
+    a8 += texture(uPresence, vUv + vec2(cos(ang), sin(ang)) * reach).r;
+  }
+  a8 *= 0.125;
+  float rim = 1.0 - smoothstep(0.55, 0.97, a8 / max(s.r, 0.02));
+  // Faint paint (a tile already shrinking) always finishes fast, so no halo of dots
+  // lingers around a receding shape and its last tiles go quickly too.
+  float faint = 1.0 - smoothstep(0.12, 0.24, s.r);
+  p *= exp(-uLifeDt * (0.15 + rim * 5.0 + faint * 4.0)) * exp(-uLifeDt * pressure * 0.5);
   vec3 dye = s.gba;
 
   float around = texture(uPresence, vUv).r;

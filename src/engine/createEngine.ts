@@ -147,6 +147,8 @@ export function createEngine(canvas: HTMLCanvasElement, params: Params): Engine 
     uCoverage: { value: null as TextureType | null },
     /** Share of the screen that may be lit before new paint thins out. */
     uBudget: { value: 0.5 },
+    /** Tile size in canvas pixels: how far the rim-inward death looks around. */
+    uTilePx: { value: 18 },
     uInk: { value: new Vector3(0.6, 0.0, 0.0) },
     uCrestInk: { value: new Vector3(0.7, 0.05, -0.02) },
   }
@@ -607,6 +609,7 @@ export function createEngine(canvas: HTMLCanvasElement, params: Params): Engine 
     presUniforms.uDt.value = dt
     presUniforms.uLifeDt.value = lifeDt
     presUniforms.uPersist.value = 16 + params.persistence * 44
+    presUniforms.uTilePx.value = viewUniforms.uTile.value
     presUniforms.uRadius.value = (0.04 + params.reveal * 0.09) * (burst ? 1.5 : 1) * 1.15
     presUniforms.uPaint.value = paint
     presUniforms.uWaveGain.value = wave

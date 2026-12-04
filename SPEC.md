@@ -20,7 +20,7 @@ The look follows the reference video: liquid shapes made of numbered tiles on bl
 - Settling is frame-rate independent: 60 Hz and 120 Hz screens paint, erode, and settle at the same rate.
 - The screen starts empty. Tiles spawn only while the pointer is moving, button up or down. A still pointer adds nothing and does not stir tiles. A ripple crest reveals tiles only during that motion.
 - The cursor pushes only nearby tiles, and the push eases out once the pointer stops, leaves, or the finger lifts.
-- Tiles under and near the cursor stay at full size. Numbers on the tiles are always pure white. One gesture produces one batch. Tiles die once, by scaling down to nothing, with the same lifetime as before. Opacity stays full until the scale reaches zero. Once a tile is shrinking, a later wave crest cannot grow it again. Only a new pointer movement can spawn there.
+- Tiles under and near the cursor stay at full size. Numbers on the tiles are always pure white. One gesture produces one batch. A shape dies from its rim inward: rim tiles shrink and split while tiles inside stay full size until the receding edge reaches them, so a dying shape never turns into a uniform grid of dots. Each tile dies once, by scaling down to nothing, and a tile that has started shrinking finishes in about half a second. Opacity stays full until the scale reaches zero. Once a tile is shrinking, a later wave crest cannot grow it again. Only a new pointer movement can spawn there.
 - With the system's reduce-motion setting on, tiles do not stretch or get pushed and ripples are calmer. Spawning and colour stay.
 
 ## Checks before finishing
