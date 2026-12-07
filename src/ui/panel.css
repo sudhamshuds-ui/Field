@@ -63,16 +63,16 @@
   scrollbar-color: var(--fill-2) transparent;
   /* --ease-field is the Field easing as CSS linear(), set at startup (src/main.tsx);
      the drawer curve is the fallback for browsers without linear(). */
-  transition: transform 280ms var(--ease-drawer);
+  transition: transform 240ms var(--ease-drawer);
   transition-timing-function: var(--ease-field, var(--ease-drawer));
 }
 
 .panel[data-open='false'] {
   transform: translateX(100%);
   pointer-events: none;
-  /* Closing is the system responding: quicker than opening (280 ms). Keep both in step
+  /* Closing is the system responding: quicker than opening (240 ms). Keep both in step
      with the frame's timing in App.tsx. */
-  transition-duration: 240ms;
+  transition-duration: 200ms;
 }
 
 .panel[data-instant],
@@ -863,7 +863,7 @@
   .panel[data-open='false'] {
     transform: none;
     opacity: 0;
-    /* The closed rule above sets 240 ms and is more specific; keep the fade short. */
+    /* The closed rule above sets 200 ms and is more specific; keep the fade short. */
     transition-duration: 160ms;
   }
   .pop[data-starting-style],
