@@ -119,16 +119,20 @@ function PhoneControls({ actions }: { actions: Actions }) {
   useLayoutEffect(() => {
     const el = bar.current
     if (!el) return
+    // The bar floats, so what matters is how much of the screen bottom it claims: from
+    // its top edge down. Sheets sit just above that.
     const measure = () => {
-      const h = el.getBoundingClientRect().height
-      setTabBarH(h)
-      document.documentElement.style.setProperty('--tabbar-h', `${h}px`)
+      const claimed = window.innerHeight - el.getBoundingClientRect().top
+      setTabBarH(claimed)
+      document.documentElement.style.setProperty('--tabbar-h', `${claimed}px`)
     }
     const ro = new ResizeObserver(measure)
     ro.observe(el)
+    window.addEventListener('resize', measure)
     measure()
     return () => {
       ro.disconnect()
+      window.removeEventListener('resize', measure)
       setTabBarH(0)
     }
   }, [setTabBarH])
@@ -168,17 +172,32 @@ function PhoneControls({ actions }: { actions: Actions }) {
         </Drawer.Portal>
       </Drawer.Root>
 
-      <nav ref={bar} className="m-tabbar" data-ui aria-label="Controls">
+      {/* Floating, Instagram style: icons only, a soft pill behind the open tab. */}
+      <nav
+        ref={bar}
+        className="m-tabbar"
+        data-ui
+        aria-label="Controls"
+        style={
+          {
+            '--n': SECTIONS.length,
+            '--i': Math.max(0, SECTIONS.findIndex((x) => x.id === tab)),
+          } as React.CSSProperties
+        }
+        data-open={tab !== null || undefined}
+      >
+        <span className="m-tab-pill" aria-hidden="true" />
         {SECTIONS.map(({ id, title, Icon }) => (
           <button
             key={id}
             type="button"
             className="m-tab"
+            aria-label={title}
+            title={title}
             aria-pressed={tab === id}
             onClick={() => setTab((cur) => (cur === id ? null : id))}
           >
             <Icon />
-            <span>{title}</span>
           </button>
         ))}
       </nav>
@@ -275,10 +294,22 @@ function ExportBody({ actions }: { actions: Actions }) {
   return <SaveButton save={actions.savePng} />
 }
 
-/* Tab icons: 20 px line drawings in the panel's ink. */
+/* Tab icons: Geist icons (Geist UI, MIT, github.com/geist-org/icons), 24 px grid,
+   1.5 px stroke, inlined so no icon package is needed for six glyphs. */
 function Svg(props: { children: React.ReactNode }) {
   return (
-    <svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <svg
+      width="24"
+      height="24"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.5"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      shapeRendering="geometricPrecision"
+      aria-hidden="true"
+    >
       {props.children}
     </svg>
   )
@@ -286,48 +317,43 @@ function Svg(props: { children: React.ReactNode }) {
 function MotionIcon() {
   return (
     <Svg>
-      <path d="M2.5 12.5c2.5-6 5-6 7.5 0s5 6 7.5 0" />
+      <path d="M22 12h-4l-3 9L9 3l-3 9H2" />
     </Svg>
   )
 }
 function TilesIcon() {
   return (
     <Svg>
-      <rect x="3" y="3" width="5.5" height="5.5" rx="1" />
-      <rect x="11.5" y="3" width="5.5" height="5.5" rx="1" />
-      <rect x="3" y="11.5" width="5.5" height="5.5" rx="1" />
-      <rect x="11.5" y="11.5" width="5.5" height="5.5" rx="1" />
+      <path d="M3 3h7v7H3zM14 3h7v7h-7zM14 14h7v7h-7zM3 14h7v7H3z" />
     </Svg>
   )
 }
 function ColoursIcon() {
   return (
     <Svg>
-      <circle cx="7.5" cy="8" r="4.5" />
-      <circle cx="12.5" cy="8" r="4.5" />
-      <circle cx="10" cy="12.5" r="4.5" />
+      <path d="M12 2.69l5.66 5.66a8 8 0 11-11.31 0z" />
     </Svg>
   )
 }
 function CharactersIcon() {
   return (
     <Svg>
-      <path d="M3 15.5l3.5-11 3.5 11M4.3 11.5h4.4" />
-      <path d="M12.5 15.5v-6.2a2.3 2.3 0 0 1 4.5 0v6.2M12.5 12.5h4.5" />
+      <path d="M4 7V4h16v3M9 20h6M12 4v16" />
     </Svg>
   )
 }
 function CanvasIcon() {
   return (
     <Svg>
-      <rect x="4" y="2.5" width="12" height="15" rx="1.5" />
+      <path d="M6.13 1L6 16a2 2 0 002 2h15" />
+      <path d="M1 6.13L16 6a2 2 0 012 2v15" />
     </Svg>
   )
 }
 function ExportIcon() {
   return (
     <Svg>
-      <path d="M10 3v9.5M6.5 9l3.5 3.5L13.5 9M4 15.5h12" />
+      <path d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4M7 10l5 5 5-5M12 15V3" />
     </Svg>
   )
 }

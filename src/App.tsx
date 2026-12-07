@@ -126,9 +126,10 @@ const PANEL_W = 282
 
 /** The region left of the panel (or above the sheet), then Fit or a centred ratio box. */
 function frameRect(vp: Viewport, panelOpen: boolean, tabBarH: number, ratio: number | null): FrameRect {
-  // Phones: the frame fills the space above the tab bar; the sheets slide over it.
+  // Phones: Fit fills the whole screen and the floating bar sits over it, like
+  // Instagram's feed under its bar. A fixed ratio sits above the bar, so its edges show.
   const rw = vp.narrow || !panelOpen ? vp.width : vp.width - PANEL_W
-  const rh = vp.narrow ? vp.height - tabBarH : vp.height
+  const rh = vp.narrow && ratio ? vp.height - tabBarH : vp.height
   if (!ratio) return { left: 0, top: 0, width: rw, height: rh }
   const aw = Math.max(2, rw - FRAME_MARGIN * 2)
   const ah = Math.max(2, rh - FRAME_MARGIN * 2)
