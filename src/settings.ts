@@ -36,6 +36,8 @@ export type Settings = {
   exportFormat: ExportFormat
   exportSize: ExportSize
   exportFps: 30 | 60
+  /** Motion exports record a take first (then export it), or render the next seconds straight away. */
+  recordFirst: boolean
   /**
    * Length in seconds: a recording stops itself after it (0 = until Stop), and without a
    * recording exports render this much from now (10 s when it is 0).
@@ -89,6 +91,7 @@ function defaults(): Settings {
     exportFormat: 'mp4',
     exportSize: '1080',
     exportFps: 60,
+    recordFirst: true,
     clipSeconds: 10,
   }
 }

@@ -12,12 +12,17 @@ import { Panel } from './ui/Panel.tsx'
 export type Actions = {
   toggleFullscreen: () => void
   /** Start recording a take (the picture now, then every gesture and setting). */
+  /** Record (motion formats): the take exports itself when the recording ends. */
   startRecording: () => void
+  /** End the recording now; the take then exports in the chosen format. */
   stopRecording: () => void
   /** Drop the recorded take; exports go back to clips. */
   discardTake: () => void
-  /** Export with the current Export settings: PNG, MP4 or frames. */
-  runExport: () => Promise<void>
+  /**
+   * Export with the current settings: a PNG of now; for MP4 or frames, the last take
+   * ('take') or the next seconds from now ('clip').
+   */
+  runExport: (source?: 'take' | 'clip') => Promise<void>
   cancelExport: () => void
   /** Pixel size an export would have, for the label under Size. */
   dimensions: (size: ExportSize) => { width: number; height: number } | null
@@ -132,6 +137,8 @@ export default function App() {
       if (takeRef.current) engine.disposeTake(takeRef.current)
       takeRef.current = take
       useExport.setState({ takeSeconds: take.duration })
+      // Recording was the first half of the export: now render the take.
+      void actions.runExport('take')
     },
     discardTake: () => {
       const engine = engineRef.current
@@ -139,7 +146,7 @@ export default function App() {
       takeRef.current = null
       useExport.setState({ takeSeconds: null })
     },
-    runExport: async () => {
+    runExport: async (source = 'take') => {
       const engine = engineRef.current
       if (!engine || useExport.getState().progress != null) return
       if (useExport.getState().recordingSince != null) actions.stopRecording()
@@ -157,8 +164,9 @@ export default function App() {
           blob = await exportPng(engine, s.exportSize, job)
           ext = 'png'
         } else {
-          // The recorded take if there is one, otherwise a clip of the next few seconds.
-          const take = takeRef.current ?? (clip = engine.clipTake(s.clipSeconds || 10))
+          // The last take, or a clip of the chosen length from now (10 s when it is ∞).
+          const take = source === 'clip' ? (clip = engine.clipTake(s.clipSeconds || 10)) : takeRef.current
+          if (!take) throw new Error('Record a take first.')
           if (s.exportFormat === 'mp4') {
             blob = await exportMp4(engine, take, s.exportSize, s.exportFps, job)
             ext = 'mp4'
