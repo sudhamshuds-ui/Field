@@ -3,6 +3,7 @@ import { createEngine, type Engine, type FrameMotion, type FrameRect } from './e
 import { createDefaultParams, type Params } from './params.ts'
 import { aspectRatio, useSettings } from './settings.ts'
 import { download, stamp } from './lib/download.ts'
+import { fieldEase } from './lib/easing.ts'
 import { Panel } from './ui/Panel.tsx'
 
 export type Actions = {
@@ -67,12 +68,12 @@ export default function App() {
     const rect = frameRect(viewport, panelOpen, ratio)
     let motion: FrameMotion | undefined
     const was = prev.current
+    // Both use the Field easing (src/lib/easing.ts): a surge, then a long glide.
     if (!was.first && was.aspect !== aspect) {
-      // Morphing on screen: Emil's strong ease-in-out.
-      motion = { duration: 450, bezier: [0.77, 0, 0.175, 1] }
+      motion = { duration: 520, ease: fieldEase }
     } else if (!was.first && was.panelOpen !== panelOpen && !panelInstant) {
-      // Moving with the panel: the same drawer curve and timing as its slide.
-      motion = { duration: panelOpen ? 280 : 220, bezier: [0.32, 0.72, 0, 1] }
+      // In step with the panel's slide: same curve, same timing (panel.css).
+      motion = { duration: panelOpen ? 340 : 280, ease: fieldEase }
     }
     prev.current = { aspect, panelOpen, first: false }
     engine.setFrame(rect, ratio != null, motion)

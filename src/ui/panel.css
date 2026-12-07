@@ -61,14 +61,17 @@
   user-select: none;
   scrollbar-width: thin;
   scrollbar-color: var(--fill-2) transparent;
-  transition: transform 280ms var(--ease-drawer);
+  /* --ease-field is the Field easing as CSS linear(), set at startup (src/main.tsx);
+     the drawer curve is the fallback for browsers without linear(). */
+  transition: transform 340ms var(--ease-drawer);
+  transition-timing-function: var(--ease-field, var(--ease-drawer));
 }
 
 .panel[data-open='false'] {
   transform: translateX(100%);
   pointer-events: none;
-  /* Closing is the system responding: quicker than opening (280 ms). */
-  transition-duration: 220ms;
+  /* Closing is the system responding: quicker than opening (340 ms). */
+  transition-duration: 280ms;
 }
 
 .panel[data-instant],

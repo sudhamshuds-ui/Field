@@ -57,11 +57,11 @@ export type Engine = {
 }
 
 export type FrameRect = { left: number; top: number; width: number; height: number }
-/** Duration in ms and a CSS-style cubic-bezier. */
-export type FrameMotion = { duration: number; bezier: [number, number, number, number] }
+/** Duration in ms and an easing: time 0..1 to progress 0..1. */
+export type FrameMotion = { duration: number; ease: (x: number) => number }
 
 /** A CSS cubic-bezier(x1, y1, x2, y2) as a function of progress 0..1. */
-function cubicBezier([x1, y1, x2, y2]: [number, number, number, number]) {
+export function cubicBezier([x1, y1, x2, y2]: [number, number, number, number]) {
   const bx = (t: number) => 3 * x1 * t * (1 - t) ** 2 + 3 * x2 * t * t * (1 - t) + t ** 3
   const by = (t: number) => 3 * y1 * t * (1 - t) ** 2 + 3 * y2 * t * t * (1 - t) + t ** 3
   return (x: number) => {
@@ -1229,7 +1229,7 @@ export function createEngine(canvas: HTMLCanvasElement, params: Params): Engine 
       frame.to = to
       frame.t0 = performance.now()
       frame.duration = motion.duration
-      frame.ease = cubicBezier(motion.bezier)
+      frame.ease = motion.ease
     },
     snapshotFrame() {
       paused = true
