@@ -21,10 +21,12 @@
   --checker: repeating-conic-gradient(#8a8a8a 0 25%, #c8c8c8 0 50%) 50% / 8px 8px;
 }
 
+/* The strip under the panel matches the panel, so when the canvas region narrows ahead
+   of the panel sliding in, the slide reads as one surface arriving, not a black gap. */
 .app {
   position: fixed;
   inset: 0;
-  background: #000;
+  background: var(--panel-bg);
 }
 
 /* The canvas region: everything left of the panel. */
@@ -84,6 +86,8 @@
 .panel[data-open='false'] {
   transform: translateX(100%);
   pointer-events: none;
+  /* Closing is the system responding: quicker than opening (280 ms). */
+  transition-duration: 220ms;
 }
 
 .panel[data-instant],
@@ -407,7 +411,15 @@
   border: 1px solid rgba(255, 255, 255, 0.14);
   border-radius: 7px;
   cursor: pointer;
-  transition: transform 160ms var(--ease-out);
+  transition:
+    transform 160ms var(--ease-out),
+    opacity 160ms var(--ease-out);
+
+  /* A newly added swatch grows into its slot (never from nothing). */
+  @starting-style {
+    opacity: 0;
+    transform: scale(0.9);
+  }
 }
 
 .sw-item[data-popup-open] {
@@ -437,6 +449,11 @@
 .pop[data-ending-style] {
   opacity: 0;
   transform: scale(0.97);
+}
+
+/* Popups leave faster than they arrive. */
+.pop[data-ending-style] {
+  transition-duration: 120ms;
 }
 
 .p-menu {
@@ -742,18 +759,29 @@
   transition: transform 160ms var(--ease-out);
 }
 
-/* Segmented controls */
+/* Segmented controls: one highlight that slides to the chosen option. --n is the number
+   of options, --i the chosen one (set inline). */
 .p-seg {
+  position: relative;
   display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
+  grid-template-columns: repeat(var(--n, 5), minmax(0, 1fr));
   gap: 2px;
   padding: 2px;
   border-radius: 8px;
   background: var(--fill);
 }
 
-.p-seg-2 {
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+.p-seg-thumb {
+  position: absolute;
+  top: 2px;
+  bottom: 2px;
+  left: 2px;
+  width: calc((100% - 4px - (var(--n, 5) - 1) * 2px) / var(--n, 5));
+  border-radius: 6px;
+  background: var(--fill-2);
+  transform: translateX(calc(var(--i, 0) * (100% + 2px)));
+  transition: transform 200ms var(--ease-out);
+  pointer-events: none;
 }
 
 .p-seg-item {
@@ -772,9 +800,37 @@
     color 150ms ease;
 }
 
+.p-seg-item {
+  position: relative;
+}
+
 .p-seg-item[data-pressed] {
-  background: var(--fill-2);
   color: var(--ink);
+}
+
+/* Save PNG: the label crossfades to "Saved" and back, with a slight blur so the two
+   words never read as overlapping. */
+.p-save {
+  display: grid;
+  place-items: center;
+}
+
+.p-save-label {
+  grid-area: 1 / 1;
+  transition:
+    opacity 200ms ease,
+    filter 200ms ease;
+}
+
+.p-save-label:last-child,
+.p-save[data-saved] .p-save-label:first-child {
+  opacity: 0;
+  filter: blur(2px);
+}
+
+.p-save[data-saved] .p-save-label:last-child {
+  opacity: 1;
+  filter: none;
 }
 
 .p-note {
@@ -832,5 +888,13 @@
   .pop[data-starting-style],
   .pop[data-ending-style] {
     transform: none;
+  }
+  .p-seg-thumb {
+    transition: none;
+  }
+  .sw-item {
+    @starting-style {
+      transform: none;
+    }
   }
 }

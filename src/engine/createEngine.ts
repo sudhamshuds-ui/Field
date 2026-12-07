@@ -273,7 +273,11 @@ export function createEngine(canvas: HTMLCanvasElement, params: Params): Engine 
   const coverageScene = new Scene()
   coverageScene.add(new Mesh(geometry, coverageMat))
 
-  const copyUniforms = { uSrc: { value: null as TextureType | null } }
+  const copyUniforms = {
+    uSrc: { value: null as TextureType | null },
+    uScale: { value: new Vector2(1, 1) },
+    uOffset: { value: new Vector2(0, 0) },
+  }
   const copyMat = new ShaderMaterial({
     glslVersion: GLSL3,
     vertexShader: VERT,
@@ -381,19 +385,34 @@ export function createEngine(canvas: HTMLCanvasElement, params: Params): Engine 
   }
 
   /** Copy one state buffer into a new one of another size, stretched to fit. */
-  function carry(from: WebGLRenderTarget, to: WebGLRenderTarget) {
+  type ScreenMap = { scale: [number, number]; offset: [number, number] }
+  const IDENTITY: ScreenMap = { scale: [1, 1], offset: [0, 0] }
+
+  function carry(from: WebGLRenderTarget, to: WebGLRenderTarget, map: ScreenMap = IDENTITY) {
     copyUniforms.uSrc.value = from.texture
+    copyUniforms.uScale.value.set(map.scale[0], map.scale[1])
+    copyUniforms.uOffset.value.set(map.offset[0], map.offset[1])
     renderer.setRenderTarget(to)
     renderer.render(copyScene, camera)
     renderer.setRenderTarget(null)
   }
 
-  function resizeSim(viewW: number, viewH: number) {
+  function resizeSim(viewW: number, viewH: number, map: ScreenMap = IDENTITY) {
     const aspect = viewW / Math.max(1, viewH)
     const long = 640
     const w = aspect >= 1 ? long : Math.max(64, Math.round(long * aspect))
     const h = aspect >= 1 ? Math.max(64, Math.round(long / aspect)) : long
-    if (w === simW && h === simH) return
+    if (w === simW && h === simH) {
+      if (map === IDENTITY) return
+      // Same buffer size but the canvas moved or scaled on screen: remap in place.
+      carry(rtA, rtB, map)
+      carry(prA, prB, map)
+      carry(warpA, warpB, map)
+      ;[rtA, rtB] = [rtB, rtA]
+      ;[prA, prB] = [prB, prA]
+      ;[warpA, warpB] = [warpB, warpA]
+      return
+    }
     simW = w
     simH = h
     const build = (type: TextureDataType) => {
@@ -417,10 +436,11 @@ export function createEngine(canvas: HTMLCanvasElement, params: Params): Engine 
       for (const rt of Object.values(next)) rt.dispose()
       next = build(UnsignedByteType)
     }
-    // Keep the picture through a resize (fullscreen, rotation) instead of wiping it.
-    carry(rtA, next.rtA)
-    carry(prA, next.prA)
-    carry(warpA, next.warpA)
+    // Keep the picture through a resize (panel, aspect ratio, fullscreen, rotation),
+    // pinned to where it is on screen instead of stretched to the new shape.
+    carry(rtA, next.rtA, map)
+    carry(prA, next.prA, map)
+    carry(warpA, next.warpA, map)
     for (const rt of [rtA, rtB, prA, prB, warpA, warpB]) rt.dispose()
     ;({ rtA, rtB, prA, prB, warpA, warpB } = next)
   }
@@ -463,7 +483,26 @@ export function createEngine(canvas: HTMLCanvasElement, params: Params): Engine 
     const w = Math.max(2, canvas.clientWidth || window.innerWidth)
     const h = Math.max(2, canvas.clientHeight || window.innerHeight)
     renderer.setSize(w, h, false)
-    resizeSim(canvas.width, canvas.height)
+    resizeSim(canvas.width, canvas.height, screenMap())
+  }
+
+  /** Where the canvas was on screen at the last resize (CSS pixels). */
+  let lastRect: DOMRect | null = null
+
+  /**
+   * Map a point of the canvas as it is now to the same screen point in the canvas as
+   * it was. UVs run left to right and bottom to top.
+   */
+  function screenMap(): ScreenMap {
+    const r = canvas.getBoundingClientRect()
+    const o = lastRect
+    lastRect = r
+    if (!o || o.width < 1 || o.height < 1) return IDENTITY
+    if (o.left === r.left && o.top === r.top && o.width === r.width && o.height === r.height) return IDENTITY
+    return {
+      scale: [r.width / o.width, r.height / o.height],
+      offset: [(r.left - o.left) / o.width, (o.bottom - r.bottom) / o.height],
+    }
   }
 
   function applyExportSize(width: number, height: number) {

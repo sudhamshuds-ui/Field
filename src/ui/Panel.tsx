@@ -15,6 +15,7 @@ import {
   presetColors,
   randomSeed,
   useSettings,
+  type Aspect,
   type Characters,
 } from '../settings.ts'
 import { ColorPicker } from './ColorPicker.tsx'
@@ -105,43 +106,31 @@ export function Panel({ actions }: { actions: Actions }) {
 
         <section className="p-section">
           <h2>Characters</h2>
-          <ToggleGroup
-            className="p-seg p-seg-2"
-            value={[s.characters]}
-            onValueChange={(v) => v[0] && s.set({ characters: v[0] as Characters })}
-            aria-label="Tile characters"
-          >
-            <Toggle value="numbers" className="p-seg-item">
-              Numbers
-            </Toggle>
-            <Toggle value="custom" className="p-seg-item">
-              Custom
-            </Toggle>
-          </ToggleGroup>
+          <Segmented
+            label="Tile characters"
+            value={s.characters}
+            options={[
+              { value: 'numbers', label: 'Numbers' },
+              { value: 'custom', label: 'Custom' },
+            ]}
+            onChange={(v) => s.set({ characters: v as Characters })}
+          />
           {s.characters === 'custom' && <Tokens />}
         </section>
 
         <section className="p-section">
           <h2>Canvas</h2>
-          <ToggleGroup
-            className="p-seg"
-            value={[s.aspect]}
-            onValueChange={(v) => v[0] && s.set({ aspect: v[0] })}
-            aria-label="Aspect ratio"
-          >
-            {ASPECTS.map((a) => (
-              <Toggle key={a} value={a} className="p-seg-item">
-                {a === 'free' ? 'Fit' : a}
-              </Toggle>
-            ))}
-          </ToggleGroup>
+          <Segmented
+            label="Aspect ratio"
+            value={s.aspect}
+            options={ASPECTS.map((a) => ({ value: a, label: a === 'free' ? 'Fit' : a }))}
+            onChange={(v) => s.set({ aspect: v as Aspect })}
+          />
         </section>
 
         <section className="p-section">
           <h2>Export</h2>
-          <button type="button" className="p-btn p-wide p-primary" onClick={actions.savePng}>
-            Save PNG
-          </button>
+          <SaveButton save={actions.savePng} />
         </section>
 
         <footer className="p-foot">
@@ -214,9 +203,68 @@ function PresetMenu() {
   )
 }
 
+/**
+ * A segmented control whose highlight slides to the chosen option (state indication),
+ * instead of jumping. Base UI's ToggleGroup keeps the keyboard and screen-reader behaviour.
+ */
+function Segmented(props: {
+  label: string
+  value: string
+  options: { value: string; label: string }[]
+  onChange: (v: string) => void
+}) {
+  const index = Math.max(
+    0,
+    props.options.findIndex((o) => o.value === props.value),
+  )
+  return (
+    <ToggleGroup
+      className="p-seg"
+      value={[props.value]}
+      onValueChange={(v) => v[0] && props.onChange(v[0])}
+      aria-label={props.label}
+      style={{ '--n': props.options.length, '--i': index } as React.CSSProperties}
+    >
+      <span className="p-seg-thumb" aria-hidden="true" />
+      {props.options.map((o) => (
+        <Toggle key={o.value} value={o.value} className="p-seg-item">
+          {o.label}
+        </Toggle>
+      ))}
+    </ToggleGroup>
+  )
+}
+
+/** Save PNG confirms itself: the label crossfades to "Saved" for a moment. */
+function SaveButton(props: { save: () => Promise<void> }) {
+  const [saved, setSaved] = useState(false)
+  const timer = useRef<number | undefined>(undefined)
+  const click = () => {
+    void props
+      .save()
+      .then(() => {
+        setSaved(true)
+        window.clearTimeout(timer.current)
+        timer.current = window.setTimeout(() => setSaved(false), 1200)
+      })
+      .catch(() => {
+        // Nothing to confirm; the label stays as it was.
+      })
+  }
+  return (
+    <button type="button" className="p-btn p-wide p-primary p-save" data-saved={saved || undefined} onClick={click}>
+      <span className="p-save-label">Save PNG</span>
+      <span className="p-save-label" aria-hidden={!saved}>
+        Saved
+      </span>
+    </button>
+  )
+}
+
 function Swatches() {
   const colors = useSettings((s) => s.colors)
   const set = useSettings((s) => s.set)
+  const rowRef = useRef<HTMLDivElement>(null)
   const update = (i: number, hex: string) => set({ colors: useSettings.getState().colors.map((c, j) => (j === i ? hex : c)) })
   const remove = (i: number) => set({ colors: colors.filter((_, j) => j !== i) })
 
@@ -228,7 +276,7 @@ function Swatches() {
           background: `linear-gradient(90deg, ${colors.join(', ')}), repeating-conic-gradient(#8a8a8a 0 25%, #c8c8c8 0 50%) 50% / 8px 8px`,
         }}
       />
-      <div className="sw-row">
+      <div className="sw-row" ref={rowRef}>
         {colors.map((c, i) => (
           <Popover.Root key={i}>
             <Popover.Trigger className="sw-item" style={{ background: chip(c) }} aria-label={`Colour ${i + 1}, ${c}`} />
@@ -237,7 +285,7 @@ function Swatches() {
             </PickerPopup>
           </Popover.Root>
         ))}
-        {colors.length < MAX_COLORS && <AddSwatch />}
+        {colors.length < MAX_COLORS && <AddSwatch anchor={rowRef} />}
       </div>
     </div>
   )
@@ -248,10 +296,15 @@ function chip(color: string) {
   return `linear-gradient(${color}, ${color}), repeating-conic-gradient(#8a8a8a 0 25%, #c8c8c8 0 50%) 50% / 8px 8px`
 }
 
-function PickerPopup(props: { title: string; onRemove?: () => void; children: React.ReactNode }) {
+function PickerPopup(props: {
+  title: string
+  onRemove?: () => void
+  anchor?: React.RefObject<HTMLElement | null>
+  children: React.ReactNode
+}) {
   return (
     <Popover.Portal>
-      <Popover.Positioner side="left" align="start" sideOffset={10} collisionPadding={8}>
+      <Popover.Positioner side="left" align="start" sideOffset={10} collisionPadding={8} anchor={props.anchor}>
         <Popover.Popup className="pop cp-pop" data-ui>
           <div className="cp-head">
             <Popover.Title className="cp-title">{props.title}</Popover.Title>
@@ -288,7 +341,7 @@ function PickerPopup(props: { title: string; onRemove?: () => void; children: Re
  * "+" opens the picker for a new colour, starting from the last one. The colour is only
  * added once you change it; closing without a change adds nothing.
  */
-function AddSwatch() {
+function AddSwatch(props: { anchor: React.RefObject<HTMLElement | null> }) {
   const [open, setOpen] = useState(false)
   const [index, setIndex] = useState<number | null>(null)
   const colors = useSettings((s) => s.colors)
@@ -315,7 +368,9 @@ function AddSwatch() {
       <Popover.Trigger className="sw-item sw-add" aria-label="Add colour">
         +
       </Popover.Trigger>
-      <PickerPopup title="New colour">
+      {/* Pinned to the swatch row, not to "+": the new swatch pushes "+" along (or onto
+          the next row), and the picker must not jump while you drag in it. */}
+      <PickerPopup title="New colour" anchor={props.anchor}>
         <ColorPicker value={value} onChange={change} />
       </PickerPopup>
     </Popover.Root>

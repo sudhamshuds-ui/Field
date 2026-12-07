@@ -826,12 +826,23 @@ void main() {
 }
 `
 
-/** Carries a state buffer across a resize, so going fullscreen keeps the picture. */
+/**
+ * Carries a state buffer across a resize. uScale and uOffset map a point of the new
+ * canvas to the same point on screen in the old one, so the picture stays where it is:
+ * nothing stretches, and space that was not on screen before starts empty.
+ */
 export const COPY_FRAG = /* glsl */ `
 in vec2 vUv;
 out vec4 fragColor;
 uniform sampler2D uSrc;
+uniform vec2 uScale;
+uniform vec2 uOffset;
 void main() {
-  fragColor = texture(uSrc, vUv);
+  vec2 src = vUv * uScale + uOffset;
+  if (src.x < 0.0 || src.y < 0.0 || src.x > 1.0 || src.y > 1.0) {
+    fragColor = vec4(0.0, 0.0, 0.0, 1.0);
+    return;
+  }
+  fragColor = texture(uSrc, src);
 }
 `

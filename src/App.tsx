@@ -6,7 +6,8 @@ import { download, stamp } from './lib/download.ts'
 import { Panel } from './ui/Panel.tsx'
 
 export type Actions = {
-  savePng: () => void
+  /** Resolves once the file has been handed to the browser. */
+  savePng: () => Promise<void>
   toggleFullscreen: () => void
 }
 
@@ -71,11 +72,12 @@ export default function App() {
   }, [])
 
   const actions: Actions = {
-    savePng: () => {
+    savePng: async () => {
       const engine = engineRef.current
       const canvas = canvasRef.current
-      if (!engine || !canvas) return
-      void engine.snapshot(canvas.width, canvas.height).then((blob) => download(blob, `field-${stamp()}.png`))
+      if (!engine || !canvas) throw new Error('Not ready')
+      const blob = await engine.snapshot(canvas.width, canvas.height)
+      download(blob, `field-${stamp()}.png`)
     },
     toggleFullscreen: () => void toggleFullscreen(),
   }
