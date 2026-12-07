@@ -13,15 +13,16 @@ out vec4 fragColor;
 uniform sampler2D uState;
 uniform vec2 uTexel;
 uniform vec2 uResolution;
-uniform vec2 uPointer;
+// Up to 8 impulses this substep (your pointer and the auto cursors): position and
+// velocity (x, y, vx, vy) and how much height each adds.
+uniform vec4 uImp[8];
+uniform float uImpAmt[8];
+uniform int uImpCount;
 uniform float uRadius;
-uniform float uColorImpulse;
-uniform float uActive;
 uniform float uDt;
 uniform float uC2;
 uniform float uDamp;
 uniform float uBlur;
-uniform vec2 uVel;
 uniform float uTime;
 // The visible frame (x0, y0, x1, y1 in UV, y up). Waves live and reflect inside it.
 uniform vec4 uFrame;
@@ -30,11 +31,11 @@ float hash21(vec2 p) {
   return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
 }
 
-float impulseAt(vec2 uv) {
-  vec2 rel = (uv - uPointer) * vec2(uResolution.x / max(uResolution.y, 1.0), 1.0);
+float impulseAt(vec2 uv, vec2 at, vec2 vel) {
+  vec2 rel = (uv - at) * vec2(uResolution.x / max(uResolution.y, 1.0), 1.0);
   float wob = (hash21(floor(uv * 16.0 + uTime * 0.7)) - 0.5) * uRadius * 0.7;
-  float sp = length(uVel);
-  vec2 axis = sp > 0.04 ? uVel / sp : vec2(1.0, 0.0);
+  float sp = length(vel);
+  vec2 axis = sp > 0.04 ? vel / sp : vec2(1.0, 0.0);
   float stretch = clamp(sp * 0.45, 0.0, 1.5);
   float along = dot(rel, axis);
   float across = length(rel - axis * along) + wob;
@@ -77,9 +78,13 @@ void main() {
   // level in about two seconds while barely touching the travelling waves.
   h *= exp(-uDt * 0.5);
 
-  float g = impulseAt(vUv);
   float room = 1.0 - smoothstep(0.55, 0.95, abs(h));
-  h += g * uColorImpulse * uActive * room;
+  float add = 0.0;
+  for (int i = 0; i < 8; i++) {
+    if (i >= uImpCount) break;
+    add += impulseAt(vUv, uImp[i].xy, uImp[i].zw) * uImpAmt[i];
+  }
+  h += add * room;
   h = clamp(h, -1.0, 1.0);
   vel = clamp(vel, -5.0, 5.0);
   if (abs(h) < 0.01 && abs(vel) < 0.08 && abs(lap) < 0.04) {
@@ -101,26 +106,27 @@ out vec4 fragColor;
 
 uniform sampler2D uPresence;
 uniform sampler2D uFluid;
-uniform vec2 uPointer;
 uniform vec2 uResolution;
 uniform vec2 uTexel;
 uniform float uDt;
 uniform float uLifeDt;
 uniform float uPersist;
 uniform float uRadius;
-uniform float uPaint;
-uniform float uWaveGain;
+
 uniform float uSeed;
 uniform float uTime;
-uniform vec2 uDrag;
-uniform vec2 uPrevPointer;
-uniform float uStir;
+// Up to 8 strokes this frame (your pointer and the auto cursors). A: the segment swept
+// (u0, v0, u1, v1). B: paint, wave gain, stir, brush radius scale. Vel: drag velocity.
+uniform vec4 uSegA[8];
+uniform vec4 uSegB[8];
+uniform vec2 uSegVel[8];
+uniform vec3 uSegInk[8];
+uniform vec3 uSegCrest[8];
+uniform int uSegCount;
 uniform sampler2D uCoverage;
 uniform float uBudget;
 uniform vec4 uFrame;
 uniform float uTilePx;
-uniform vec3 uInk;
-uniform vec3 uCrestInk;
 
 // Looking past the frame edge reads the edge itself: outside is empty, and treating it
 // as "no paint" made tiles along the frame shrink, split and leak away.
@@ -149,11 +155,16 @@ vec4 advect(vec2 uv) {
   float hR = texture(uFluid, inFrame(uv + vec2(tx, 0.0))).r;
   float hD = texture(uFluid, inFrame(uv - vec2(0.0, ty))).r;
   float hU = texture(uFluid, inFrame(uv + vec2(0.0, ty))).r;
-  vec2 fromPtr = uv - uPointer;
-  float pd = length(fromPtr);
-  float local = exp(-(pd * pd) / (0.008 * 0.81));
-  vec2 push = pd > 1e-4 ? (fromPtr / pd) * 0.08 * local * uStir : vec2(0.0);
-  vec2 flow = vec2(hR - hL, hU - hD) + push + uDrag * 0.35 * local;
+  vec2 push = vec2(0.0);
+  for (int i = 0; i < 8; i++) {
+    if (i >= uSegCount) break;
+    vec2 fromPtr = uv - uSegA[i].zw;
+    float pd = length(fromPtr);
+    float local = exp(-(pd * pd) / (0.008 * 0.81));
+    if (pd > 1e-4) push += (fromPtr / pd) * 0.08 * local * uSegB[i].z;
+    push += uSegVel[i] * 0.35 * local;
+  }
+  vec2 flow = vec2(hR - hL, hU - hD) + push;
   vec2 curl = vec2(-flow.y, flow.x) * 0.35;
   flow += curl;
   vec2 delta = flow * uDt * 2.4;
@@ -219,14 +230,6 @@ void main() {
   around *= 0.2;
   float room = mix(0.75, 1.0, 1.0 - smoothstep(0.45, 0.85, around)) * (1.0 - 0.85 * pressure);
 
-  // Distance to the segment the pointer swept since the last frame, so a fast
-  // flick paints one continuous stroke instead of a row of separate dabs.
-  vec2 aspect = vec2(uResolution.x / max(uResolution.y, 1.0), 1.0);
-  vec2 pa = (vUv - uPrevPointer) * aspect;
-  vec2 ba = (uPointer - uPrevPointer) * aspect;
-  float along = clamp(dot(pa, ba) / max(dot(ba, ba), 1e-8), 0.0, 1.0);
-  float dist = length(pa - ba * along);
-  float brush = exp(-(dist * dist) / max(uRadius * uRadius, 1e-5));
   float h = texture(uFluid, inFrame(vUv)).r;
   float hx = texture(uFluid, inFrame(vUv + vec2(0.012, 0.0))).r - texture(uFluid, inFrame(vUv - vec2(0.012, 0.0))).r;
   float hy = texture(uFluid, inFrame(vUv + vec2(0.0, 0.012))).r - texture(uFluid, inFrame(vUv - vec2(0.0, 0.012))).r;
@@ -235,9 +238,34 @@ void main() {
   // rims fall off gradually, and the per-tile pass turns that falloff into a graded rim.
   // A crest reveals tiles only near the pointer. Ripples now bounce around the whole
   // frame, and without this falloff every passing crest left a haze of faint paint.
-  float nearPtr = exp(-(dist * dist) / (0.28 * 0.28));
-  float add = min((brush * uPaint + ring * uWaveGain * nearPtr) * room, 0.34);
-  vec3 ink = mix(uInk, uCrestInk, clamp(ring * 1.4, 0.0, 1.0));
+  // Each stroke paints along the segment it swept since the last frame (so a fast flick
+  // is one continuous stroke), and the colour comes from whichever stroke adds most here.
+  vec2 aspect = vec2(uResolution.x / max(uResolution.y, 1.0), 1.0);
+  float paintSum = 0.0;
+  float waveNear = 0.0;
+  float best = -1.0;
+  vec3 ink = vec3(0.0);
+  vec3 crest = vec3(0.0);
+  for (int i = 0; i < 8; i++) {
+    if (i >= uSegCount) break;
+    vec2 pa = (vUv - uSegA[i].xy) * aspect;
+    vec2 ba = (uSegA[i].zw - uSegA[i].xy) * aspect;
+    float along = clamp(dot(pa, ba) / max(dot(ba, ba), 1e-8), 0.0, 1.0);
+    float dist = length(pa - ba * along);
+    float r = uRadius * uSegB[i].w;
+    float brush = exp(-(dist * dist) / max(r * r, 1e-5)) * uSegB[i].x;
+    float nearW = exp(-(dist * dist) / (0.28 * 0.28)) * uSegB[i].y;
+    paintSum += brush;
+    waveNear = max(waveNear, nearW);
+    float score = brush + ring * nearW;
+    if (score > best) {
+      best = score;
+      ink = uSegInk[i];
+      crest = uSegCrest[i];
+    }
+  }
+  float add = min((paintSum + ring * waveNear) * room, 0.34);
+  ink = mix(ink, crest, clamp(ring * 1.4, 0.0, 1.0));
   float fresh = smoothstep(0.02, 0.1, add) * (1.0 - smoothstep(0.04, 0.22, s.r));
   float k = frames60();
   if (add > 0.015) {

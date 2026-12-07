@@ -19,6 +19,10 @@ export const MAX_TOKENS = 16
 
 export type Settings = {
   auto: boolean
+  /** Auto cursors on screen (1 to 6). */
+  cursors: number
+  /** Brush size, 5 to 100: how wide each stroke paints and how big a ripple it starts. */
+  brush: number
   seed: number
   tileSize: number
   gap: number
@@ -32,6 +36,9 @@ export type Settings = {
 
 type Store = Settings & {
   panelOpen: boolean
+  /** Height of the phone tab bar in CSS px (0 on larger screens); the frame sits above it. */
+  tabBarH: number
+  setTabBarH: (h: number) => void
   /** True when the last open/close came from the keyboard (shown without animation). */
   panelInstant: boolean
   set: (patch: Partial<Settings>) => void
@@ -64,6 +71,8 @@ function defaults(): Settings {
   const p = createDefaultParams()
   return {
     auto: p.auto,
+    cursors: p.cursors,
+    brush: Math.round(p.reveal * 100),
     seed: p.noiseSeed,
     tileSize: p.tileSize,
     gap: p.gap,
@@ -77,6 +86,8 @@ function defaults(): Settings {
 export const useSettings = create<Store>((set) => ({
   ...defaults(),
   panelOpen: true,
+  tabBarH: 0,
+  setTabBarH: (h) => set((s) => (s.tabBarH === h ? s : { tabBarH: h })),
   panelInstant: false,
   set: (patch) => set(patch),
   togglePanel: (fromKeyboard) => set((s) => ({ panelOpen: !s.panelOpen, panelInstant: fromKeyboard })),
@@ -106,3 +117,6 @@ export function normalizeHex(input: string): string | null {
 export function clipToken(text: string): string {
   return Array.from(text.replace(/\s+/g, '')).slice(0, 2).join('')
 }
+
+/** Phones and short landscape screens get the tab bar instead of the side panel. */
+export const NARROW_QUERY = '(max-width: 700px), (max-height: 500px)'

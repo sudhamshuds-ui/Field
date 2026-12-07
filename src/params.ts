@@ -6,8 +6,10 @@ export type PaletteId = 'reference' | 'iris' | 'aurora' | 'prism' | 'lagoon' | '
 export type ExportPreset = 'viewport' | '1920x1080' | '1080x1920' | '1080x1080' | '1280x720'
 
 export type Params = {
-  /** Auto mode: a virtual pointer keeps painting when nobody is. */
+  /** Auto mode: cursors keep painting on their own. */
   auto: boolean
+  /** How many auto cursors (1 to 6). */
+  cursors: number
   /** Colour stops for the custom palette (used when palette is 'custom'). */
   customColors: string[]
   /** Tile text when content is 'tokens': each entry is one or two characters. */
@@ -142,6 +144,7 @@ export function paletteStops(id: PaletteId): { pos: number; color: string }[] {
 export function createDefaultParams(): Params {
   return {
     auto: false,
+    cursors: 3,
     customColors: ['#10206e', '#1c3ee0', '#4a3cff', '#c46bff', '#e23a9a', '#ff8a2a'],
     tokens: ['AI', 'ML', '01', '10'],
     tileSize: 18,
@@ -169,6 +172,7 @@ export function normalize(partial: Partial<Params> | null | undefined): Params {
   if (!partial) return base
   return {
     auto: typeof partial.auto === 'boolean' ? partial.auto : base.auto,
+    cursors: clamp(Math.round(numberish(partial.cursors, base.cursors)), 1, 6),
     customColors:
       Array.isArray(partial.customColors) && partial.customColors.every((c) => typeof c === 'string')
         ? partial.customColors.slice(0, 10)

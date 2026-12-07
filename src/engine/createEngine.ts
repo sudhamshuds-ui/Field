@@ -78,6 +78,30 @@ export function cubicBezier([x1, y1, x2, y2]: [number, number, number, number]) 
   }
 }
 
+/** Your pointer plus up to six auto cursors fit in the shaders' stroke arrays. */
+const MAX_STROKES = 8
+export const MAX_CURSORS = 6
+
+/**
+ * One pointer's contribution to a frame: the segment it swept (UV, y up), how much it
+ * paints and ripples, its velocity (UV/s) for drag, and its ink position on the palette.
+ */
+type Stroke = {
+  u0: number
+  v0: number
+  u1: number
+  v1: number
+  paint: number
+  wave: number
+  /** Height added to the wave this frame. */
+  drive: number
+  stir: number
+  radius: number
+  vx: number
+  vy: number
+  inkT: number
+}
+
 /** How far into a move the Field easing reaches full speed (fraction of its time). */
 const RUN_UP = 0.18
 
@@ -154,15 +178,14 @@ export function createEngine(canvas: HTMLCanvasElement, params: Params): Engine 
     uState: { value: null as TextureType | null },
     uTexel: { value: new Vector2(1 / 480, 1 / 270) },
     uResolution: { value: new Vector2(480, 270) },
-    uPointer: { value: new Vector2(0.5, 0.5) },
+    uImp: { value: Array.from({ length: MAX_STROKES }, () => new Vector4()) },
+    uImpAmt: { value: new Array<number>(MAX_STROKES).fill(0) },
+    uImpCount: { value: 0 },
     uRadius: { value: 0.02 },
-    uColorImpulse: { value: 0 },
-    uActive: { value: 0 },
     uDt: { value: 1 / 120 },
     uC2: { value: 40000 },
     uDamp: { value: 3.2 },
     uBlur: { value: 0.045 },
-    uVel: { value: new Vector2() },
     uTime: { value: 0 },
   }
   const simMat = new ShaderMaterial({
@@ -200,27 +223,25 @@ export function createEngine(canvas: HTMLCanvasElement, params: Params): Engine 
     uFrame: { value: frameVec },
     uPresence: { value: null as TextureType | null },
     uFluid: { value: null as TextureType | null },
-    uPointer: { value: new Vector2(0.5, 0.5) },
     uResolution: { value: new Vector2(1, 1) },
     uTexel: { value: new Vector2(1 / 480, 1 / 270) },
     uDt: { value: 1 / 60 },
     uLifeDt: { value: 1 / 60 },
     uPersist: { value: 32 },
     uRadius: { value: 0.04 },
-    uPaint: { value: 0 },
-    uWaveGain: { value: 0.45 },
     uSeed: { value: 1 },
     uTime: { value: 0 },
-    uDrag: { value: new Vector2() },
-    uPrevPointer: { value: new Vector2(0.5, 0.5) },
-    uStir: { value: 0 },
+    uSegA: { value: Array.from({ length: MAX_STROKES }, () => new Vector4()) },
+    uSegB: { value: Array.from({ length: MAX_STROKES }, () => new Vector4()) },
+    uSegVel: { value: Array.from({ length: MAX_STROKES }, () => new Vector2()) },
+    uSegInk: { value: Array.from({ length: MAX_STROKES }, () => new Vector3()) },
+    uSegCrest: { value: Array.from({ length: MAX_STROKES }, () => new Vector3()) },
+    uSegCount: { value: 0 },
     uCoverage: { value: null as TextureType | null },
     /** Share of the screen that may be lit before new paint thins out. */
     uBudget: { value: 0.5 },
     /** Tile size in canvas pixels: how far the rim-inward death looks around. */
     uTilePx: { value: 18 },
-    uInk: { value: new Vector3(0.6, 0.0, 0.0) },
-    uCrestInk: { value: new Vector3(0.7, 0.05, -0.02) },
   }
   const presMat = new ShaderMaterial({
     glslVersion: GLSL3,
@@ -667,9 +688,7 @@ export function createEngine(canvas: HTMLCanvasElement, params: Params): Engine 
     viewUniforms.uSlotCount.value = atlas.slotCount
   }
 
-  function stepFluid(dt: number, u0: number, v0: number, u1: number, v1: number) {
-    pointer.speed *= Math.pow(0.5, dt / 0.22)
-    if (pointer.speed < 30) pointer.speed = 0
+  function stepFluid(dt: number, strokes: Stroke[]) {
     const smooth = clamp01(params.smoothness)
     const waveSpeed = 210 + params.speed * 55
     // Edges reflect now instead of absorbing, so damping carries all the settling:
@@ -677,19 +696,11 @@ export function createEngine(canvas: HTMLCanvasElement, params: Params): Engine 
     simUniforms.uDamp.value = 1.25 + (1 - smooth) * 0.8
     simUniforms.uC2.value = waveSpeed * waveSpeed
     simUniforms.uBlur.value = 0.045
-    simUniforms.uRadius.value = 0.016 + smooth * 0.008
-    simUniforms.uVel.value.set(pointer.vx, pointer.vy)
+    // Brush size scales the ripple source too (1.0 at the default 0.42).
+    simUniforms.uRadius.value = (0.016 + smooth * 0.008) * (0.6 + params.reveal * 0.95)
     simUniforms.uTime.value = (performance.now() - t0) / 1000
     simUniforms.uResolution.value.set(canvas.width, canvas.height)
     simUniforms.uTexel.value.set(1 / simW, 1 / simH)
-
-    let drive = 0
-    if (pointer.inside && pointer.speed > 40) {
-      const speedN = clamp01(pointer.speed / 650)
-      drive += Math.pow(speedN, 0.7) * (5 + params.strength * 9) * dt * 1.4
-    }
-    if (pointer.click > 0) drive += (0.85 + params.strength * 0.5) * 1.3
-    if (reduceMotion) drive *= 0.5
 
     // The wave is only stable at small steps, so a long frame takes several. Cap the
     // simulated time per frame: after a hitch the wave runs a touch slow for one frame
@@ -699,14 +710,16 @@ export function createEngine(canvas: HTMLCanvasElement, params: Params): Engine 
     const simTime = Math.min(Math.max(dt, maxStep), maxStep * maxSteps)
     const steps = Math.max(1, Math.ceil(simTime / maxStep - 1e-6))
     const step = simTime / steps
-    const active = drive > 0.0005 ? 1 : 0
+    const active = strokes.filter((s) => s.drive > 0.0005).slice(0, MAX_STROKES)
+    simUniforms.uImpCount.value = active.length
     for (let i = 0; i < steps; i++) {
-      // Spread the impulse along the path the pointer swept this frame.
+      // Spread each impulse along the path its pointer swept this frame.
       const f = (i + 1) / steps
-      simUniforms.uPointer.value.set(u0 + (u1 - u0) * f, v0 + (v1 - v0) * f)
+      active.forEach((s, j) => {
+        simUniforms.uImp.value[j].set(s.u0 + (s.u1 - s.u0) * f, s.v0 + (s.v1 - s.v0) * f, s.vx, s.vy)
+        simUniforms.uImpAmt.value[j] = s.drive / steps
+      })
       simUniforms.uDt.value = step
-      simUniforms.uColorImpulse.value = drive / steps
-      simUniforms.uActive.value = active
       simUniforms.uState.value = rtA.texture
       renderer.setRenderTarget(rtB)
       renderer.render(simScene, camera)
@@ -740,14 +753,21 @@ export function createEngine(canvas: HTMLCanvasElement, params: Params): Engine 
     target.set(L, aa, bb)
   }
 
-  function stepPresence(dt: number, lifeDt: number, u0: number, v0: number, u: number, v: number) {
+  /** Your pointer's stroke this frame, or null when it adds nothing. */
+  function userStroke(dt: number): Stroke | null {
+    pointer.speed *= Math.pow(0.5, dt / 0.22)
+    if (pointer.speed < 30) pointer.speed = 0
+    const u = pointer.x / canvas.width
+    const v = pointer.y / canvas.height
+    const u0 = hasPrev ? prevU : u
+    const v0 = hasPrev ? prevV : v
     // Moving means a real move in the last few frames, faster than ~120 CSS px/s.
     // Measured per second, not per frame, so 60 Hz and 120 Hz screens agree.
     const dpr = canvas.width / Math.max(1, canvas.clientWidth || canvas.width)
     const recent = pointer.movedThisFrame || performance.now() - pointer.movedAt < 45
     const moving = pointer.inside && recent && pointer.speed / Math.max(dpr, 0.5) > 120
     const clicking = pointer.click > 0
-    const burst = moving && idleFor > 0.35 ? 1 : 0
+    const burst = moving && idleFor > 0.35
     if (!moving && !clicking) idleFor += dt
     else idleFor = 0
     const speedN = clamp01(pointer.speed / 650)
@@ -760,32 +780,55 @@ export function createEngine(canvas: HTMLCanvasElement, params: Params): Engine 
       if (burst) paint = Math.min(0.5, paint * 1.45)
       wave = (clicking ? 0.7 : 0.38) + params.strength * 0.2
     }
-    presUniforms.uDt.value = dt
-    presUniforms.uLifeDt.value = lifeDt
-    presUniforms.uPersist.value = 16 + params.persistence * 44
-    presUniforms.uTilePx.value = viewUniforms.uTile.value
-    presUniforms.uRadius.value = (0.04 + params.reveal * 0.09) * (burst ? 1.5 : 1) * 1.15
-    presUniforms.uPaint.value = paint
-    presUniforms.uWaveGain.value = wave
-    presUniforms.uDrag.value.set(moving && !reduceMotion ? pointer.vx : 0, moving && !reduceMotion ? pointer.vy : 0)
+    let drive = 0
+    if (pointer.inside && pointer.speed > 40) drive += Math.pow(speedN, 0.7) * (5 + params.strength * 9) * dt * 1.4
+    if (clicking) drive += (0.85 + params.strength * 0.5) * 1.3
+    if (reduceMotion) drive *= 0.5
     // The cursor's push on nearby tiles comes in fast and eases out over ~120 ms once
     // the pointer stops, leaves, or the finger lifts, so a still pointer never stirs.
     const stirTarget = (moving || clicking) && !reduceMotion ? 1 : 0
     const tau = stirTarget > stir ? 0.03 : 0.12
     stir += (stirTarget - stir) * (1 - Math.exp(-dt / tau))
     if (stir < 0.001) stir = 0
-    presUniforms.uStir.value = stir
+    if (paint === 0 && drive === 0 && stir === 0) return null
+    const seconds = (performance.now() - t0) / 1000
+    const sweep = Math.sin(seconds * 0.35) * 0.5 + 0.5
+    return {
+      u0,
+      v0,
+      u1: u,
+      v1: v,
+      paint,
+      wave,
+      drive,
+      stir,
+      radius: burst ? 1.5 : 1,
+      vx: moving && !reduceMotion ? pointer.vx : 0,
+      vy: moving && !reduceMotion ? pointer.vy : 0,
+      inkT: 0.2 + 0.68 * (sweep * 0.35 + u * 0.45 + v * 0.2),
+    }
+  }
+
+  function stepPresence(dt: number, lifeDt: number, strokes: Stroke[]) {
+    presUniforms.uDt.value = dt
+    presUniforms.uLifeDt.value = lifeDt
+    presUniforms.uPersist.value = 16 + params.persistence * 44
+    presUniforms.uTilePx.value = viewUniforms.uTile.value
+    // Brush size (params.reveal) sets how wide each stroke paints.
+    presUniforms.uRadius.value = (0.04 + params.reveal * 0.09) * 1.15
+    const list = strokes.slice(0, MAX_STROKES)
+    presUniforms.uSegCount.value = list.length
+    list.forEach((s, i) => {
+      presUniforms.uSegA.value[i].set(s.u0, s.v0, s.u1, s.v1)
+      presUniforms.uSegB.value[i].set(s.paint, s.wave, s.stir, s.radius)
+      presUniforms.uSegVel.value[i].set(s.vx, s.vy)
+      writeInk(presUniforms.uSegInk.value[i], s.inkT)
+      writeInk(presUniforms.uSegCrest.value[i], s.inkT + 0.14)
+    })
     presUniforms.uSeed.value = params.noiseSeed
     presUniforms.uTime.value = (performance.now() - t0) / 1000
     presUniforms.uTexel.value.set(1 / simW, 1 / simH)
     presUniforms.uResolution.value.set(canvas.width, canvas.height)
-    const seconds = (performance.now() - t0) / 1000
-    const sweep = Math.sin(seconds * 0.35) * 0.5 + 0.5
-    const inkT = 0.2 + 0.68 * (sweep * 0.35 + u * 0.45 + v * 0.2)
-    writeInk(presUniforms.uInk.value, inkT)
-    writeInk(presUniforms.uCrestInk.value, inkT + 0.14)
-    presUniforms.uPointer.value.set(u, v)
-    presUniforms.uPrevPointer.value.set(u0, v0)
     presUniforms.uFluid.value = rtA.texture
     presUniforms.uPresence.value = prA.texture
     renderer.setRenderTarget(prB)
@@ -795,9 +838,6 @@ export function createEngine(canvas: HTMLCanvasElement, params: Params): Engine 
     prB = swap
     renderer.setRenderTarget(null)
     viewUniforms.uPresence.value = prA.texture
-    pointer.click = 0
-    pointer.travel = 0
-    pointer.movedThisFrame = false
   }
 
   // Frame animation state: x0, y0, x1, y1 (UV) and how framed (0 Fit, 1 fixed ratio).
@@ -835,20 +875,22 @@ export function createEngine(canvas: HTMLCanvasElement, params: Params): Engine 
     if (canvas.width < 2 || canvas.height < 2) return
     updateUniforms(now)
     stepFrame(now)
-    driveAuto(now, dt)
     settleVelocity(now, dt)
-    const u = pointer.x / canvas.width
-    const v = pointer.y / canvas.height
-    const u0 = hasPrev ? prevU : u
-    const v0 = hasPrev ? prevV : v
-    stepFluid(dt, u0, v0, u, v)
+    const strokes: Stroke[] = []
+    const mine = userStroke(dt)
+    if (mine) strokes.push(mine)
+    strokes.push(...stepCursors(dt))
+    stepFluid(dt, strokes)
     stepWarp(lifeDt)
-    stepPresence(dt, lifeDt, u0, v0, u, v)
+    stepPresence(dt, lifeDt, strokes)
     stepCoverage()
     stepCells()
-    prevU = u
-    prevV = v
+    prevU = pointer.x / canvas.width
+    prevV = pointer.y / canvas.height
     hasPrev = pointer.inside && pointer.primed
+    pointer.click = 0
+    pointer.travel = 0
+    pointer.movedThisFrame = false
     renderer.setRenderTarget(null)
     renderer.render(viewScene, camera)
     afterRender?.()
@@ -884,17 +926,10 @@ export function createEngine(canvas: HTMLCanvasElement, params: Params): Engine 
     const scaleY = canvas.height / Math.max(1, rect.height)
     const x = (event.clientX - rect.left) * scaleX
     const y = (rect.bottom - event.clientY) * scaleY
-    const now = performance.now()
-    userAt = now
-    if (autoOn) {
-      // The person takes over from auto mode: start a fresh stroke where they are.
-      autoOn = false
-      releasePointer()
-    }
-    feedPointer(x, y, now, click, event.buttons)
+    feedPointer(x, y, performance.now(), click, event.buttons)
   }
 
-  /** One pointer sample in canvas pixels, from a real event or from auto mode. */
+  /** One pointer sample in canvas pixels. */
   function feedPointer(x: number, y: number, now: number, click: boolean, buttons: number) {
     if (!pointer.primed) {
       pointer.primed = true
@@ -934,61 +969,116 @@ export function createEngine(canvas: HTMLCanvasElement, params: Params): Engine 
     if (click) pointer.click = 1
   }
 
-  // Auto mode: a virtual pointer wanders on a smooth, seed-shaped path, forever. Its
-  // pace rises and falls but never stops, so the piece keeps flowing, and it clicks now
-  // and then. It feeds the same input path as a real pointer, so everything behaves alike.
-  // Any real input takes over; auto resumes after a short idle.
-  const AUTO_IDLE_MS = 1200
-  let userAt = -Infinity
-  let autoOn = false
-  let autoPath = 0
-  let autoReal = 0
-  let autoNextClick = 0
-  let autoClicks = 0
+  // Auto mode: several cursors drift around the frame, forever. Each keeps a steady
+  // speed (never slowing to a stop, so it always paints) and a heading that turns
+  // smoothly, curving away from the frame edges. They click now and then, and they run
+  // alongside your own pointer.
+  type Cursor = { x: number; y: number; heading: number; nextClick: number; clicks: number; prevKey: string; pu: number; pv: number }
+  const cursors: Cursor[] = []
+  let cursorSeed = NaN
+  let cursorClock = 0
+
   function seeded(k: number) {
     const x = Math.sin(params.noiseSeed * 12.9898 + k * 78.233) * 43758.5453
     return x - Math.floor(x)
   }
-  function driveAuto(now: number, dt: number) {
-    const want = params.auto && now - userAt > AUTO_IDLE_MS && !document.hidden
-    if (!want) {
-      if (autoOn) {
-        autoOn = false
-        onLeave()
-      }
-      return
+
+  function frameKey() {
+    return frame.to.join(',')
+  }
+
+  function stepCursors(dt: number): Stroke[] {
+    const want = params.auto && !document.hidden ? Math.max(1, Math.min(MAX_CURSORS, Math.round(params.cursors))) : 0
+    if (cursorSeed !== params.noiseSeed) {
+      cursors.length = 0
+      cursorSeed = params.noiseSeed
     }
-    if (!autoOn) {
-      autoOn = true
-      releasePointer()
-      autoNextClick = autoReal + 1.5
+    while (cursors.length > want) cursors.pop()
+    while (cursors.length < want) {
+      const i = cursors.length
+      cursors.push({
+        x: 0.2 + 0.6 * seeded(40 + i * 7),
+        y: 0.2 + 0.6 * seeded(41 + i * 7),
+        heading: seeded(42 + i * 7) * Math.PI * 2,
+        nextClick: cursorClock + 1.5 + seeded(43 + i * 7) * 4,
+        clicks: 0,
+        prevKey: '',
+        pu: NaN,
+        pv: NaN,
+      })
     }
-    autoReal += dt
-    // Always between about 0.35 and 1.25: slower and faster passes, never a halt.
-    const pace =
-      0.8 + 0.3 * Math.sin(autoReal * 0.23 + seeded(1) * 6.283) + 0.15 * Math.sin(autoReal * 0.61 + seeded(2) * 6.283)
-    autoPath += dt * pace
-    const t = autoPath
-    const u =
-      0.5 +
-      0.34 * Math.sin(t * (0.9 + seeded(3) * 0.5) + seeded(4) * 6.283) +
-      0.1 * Math.sin(t * (2.1 + seeded(5)) + seeded(6) * 6.283)
-    const v =
-      0.5 +
-      0.32 * Math.sin(t * (0.7 + seeded(7) * 0.5) + seeded(8) * 6.283) +
-      0.1 * Math.sin(t * (1.7 + seeded(9)) + seeded(10) * 6.283)
-    let click = false
-    if (autoReal >= autoNextClick && pace > 0.3) {
-      click = true
-      autoClicks += 1
-      autoNextClick = autoReal + 3 + seeded(20 + autoClicks) * 5
-    }
-    // The path runs inside the frame it is heading to, so a frame transition does not
-    // drag the virtual pointer along (that read as a fast stroke and fired ripples).
+    if (!want) return []
+    cursorClock += dt
+    // The cursors live in the frame they are heading to, so a frame transition does not
+    // drag them across the screen (that read as fast strokes and fired ripples).
     const [tx0, ty0, tx1, ty1] = frame.to
-    const fx = tx0 + u * (tx1 - tx0)
-    const fy = ty0 + v * (ty1 - ty0)
-    feedPointer(fx * canvas.width, fy * canvas.height, now, click, 0)
+    const fw = Math.max(1, (tx1 - tx0) * canvas.width)
+    const fh = Math.max(1, (ty1 - ty0) * canvas.height)
+    const dpr = canvas.width / Math.max(1, canvas.clientWidth || canvas.width)
+    const minDim = Math.min(fw, fh)
+    const key = frameKey()
+    const seconds = (performance.now() - t0) / 1000
+    const sweep = Math.sin(seconds * 0.35) * 0.5 + 0.5
+    return cursors.map((c, i) => {
+      const s = (k: number) => seeded(60 + i * 13 + k)
+      // Steady speed: about a third of the frame per second, at least 220 CSS px/s,
+      // swelling gently but never dropping below ~85% of it.
+      const base = Math.max(minDim * 0.32, 220 * dpr)
+      const speed = base * (1 + 0.15 * Math.sin(cursorClock * (0.3 + s(1) * 0.2) + s(2) * 6.283))
+      // Smooth turning, different for each cursor.
+      const turn =
+        1.2 * Math.sin(cursorClock * (0.45 + s(3) * 0.3) + s(4) * 6.283) +
+        0.7 * Math.sin(cursorClock * (1.1 + s(5) * 0.5) + s(6) * 6.283)
+      c.heading += turn * dt
+      // Curve away from the edges: within a margin, steer toward the middle, harder the
+      // closer it gets.
+      const px = c.x * fw
+      const py = c.y * fh
+      const margin = minDim * 0.16
+      const edge = Math.min(px, fw - px, py, fh - py)
+      if (edge < margin) {
+        const toCentre = Math.atan2(fh / 2 - py, fw / 2 - px)
+        const diff = Math.atan2(Math.sin(toCentre - c.heading), Math.cos(toCentre - c.heading))
+        c.heading += diff * Math.min(1, (margin - edge) / margin) * 5 * dt
+      }
+      c.x = Math.min(1, Math.max(0, c.x + (Math.cos(c.heading) * speed * dt) / fw))
+      c.y = Math.min(1, Math.max(0, c.y + (Math.sin(c.heading) * speed * dt) / fh))
+      const u = tx0 + c.x * (tx1 - tx0)
+      const v = ty0 + c.y * (ty1 - ty0)
+      // A new frame (or a new cursor) starts a fresh segment instead of a long jump.
+      const fresh = c.prevKey !== key || Number.isNaN(c.pu)
+      const u0 = fresh ? u : c.pu
+      const v0 = fresh ? v : c.pv
+      c.prevKey = key
+      c.pu = u
+      c.pv = v
+      const click = cursorClock >= c.nextClick
+      if (click) {
+        c.clicks += 1
+        c.nextClick = cursorClock + 3 + seeded(80 + i * 17 + c.clicks) * 5
+      }
+      const speedN = clamp01(speed / 650)
+      let drive = Math.pow(speedN, 0.7) * (5 + params.strength * 9) * dt * 1.4
+      if (click) drive += (0.85 + params.strength * 0.5) * 1.3
+      if (reduceMotion) drive *= 0.5
+      const vx = reduceMotion ? 0 : (Math.cos(c.heading) * speed) / canvas.width
+      const vy = reduceMotion ? 0 : (Math.sin(c.heading) * speed) / canvas.height
+      return {
+        u0,
+        v0,
+        u1: u,
+        v1: v,
+        paint: click ? 0.55 : Math.min(0.55, 0.34 + speedN * 0.08),
+        wave: (click ? 0.7 : 0.38) + params.strength * 0.2,
+        drive,
+        stir: reduceMotion ? 0 : 1,
+        radius: 1,
+        vx,
+        vy,
+        // Each cursor starts at its own place on the palette, so they paint in different colours.
+        inkT: 0.2 + 0.68 * (sweep * 0.35 + u * 0.45 + v * 0.2) + i * 0.19,
+      }
+    })
   }
 
   function releasePointer() {

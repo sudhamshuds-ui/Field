@@ -21,9 +21,10 @@ The static site is the `dist` folder. On Vercel, `vercel.json` sets the Vite bui
 
 ## Using it
 
-The picture fills the region left of the controls panel. **H** collapses the panel to a Controls pill; **F** toggles fullscreen.
+The picture fills the region left of the controls panel. **H** collapses the panel to a Controls pill; **F** toggles fullscreen. On a phone the controls are a tab bar along the bottom: tap a tab to open its sheet, tap again or swipe down to close.
 
-- **Auto** keeps it painting on its own; **Seed** and **Shuffle** change its path and the colour field.
+- **Auto** keeps it painting on its own with 1 to 6 **Cursors**; **Seed** and **Shuffle** change their paths and the colour field.
+- **Brush size**: how wide each stroke paints and how big a ripple it starts.
 - **Tiles**: size and spacing.
 - **Colours**: click a swatch to edit it (picker, opacity, eyedropper, Hex, RGB, HSL or HSB), **+** to pick a new one, **Presets** to load a built-in palette.
 - **Characters**: two-digit numbers, or your own boxes of one or two characters.

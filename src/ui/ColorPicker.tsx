@@ -155,7 +155,7 @@ export function ColorPicker(props: { value: string; onChange: (hex: string) => v
             </svg>
           </Menu.Trigger>
           <Menu.Portal>
-            <Menu.Positioner side="bottom" align="start" sideOffset={4}>
+            <Menu.Positioner className="pop-layer" side="bottom" align="start" sideOffset={4}>
               <Menu.Popup className="pop p-menu cp-format-menu" data-ui>
                 {FORMATS.map((f) => (
                   <Menu.Item key={f} className="p-menu-item" onClick={() => setFmt(f)}>

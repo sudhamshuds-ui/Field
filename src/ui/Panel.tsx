@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import { useLayoutEffect, useRef, useState } from 'react'
 import { Slider } from '@base-ui/react/slider'
 import { Switch } from '@base-ui/react/switch'
 import { NumberField } from '@base-ui/react/number-field'
@@ -6,6 +6,7 @@ import { ToggleGroup } from '@base-ui/react/toggle-group'
 import { Toggle } from '@base-ui/react/toggle'
 import { Popover } from '@base-ui/react/popover'
 import { Menu } from '@base-ui/react/menu'
+import { Drawer } from '@base-ui/react/drawer'
 import {
   ASPECTS,
   MAX_COLORS,
@@ -19,10 +20,37 @@ import {
   type Characters,
 } from '../settings.ts'
 import { ColorPicker } from './ColorPicker.tsx'
+import { useNarrow } from './useNarrow.ts'
 import type { Actions } from '../App.tsx'
 import './panel.css'
 
+type SectionId = 'motion' | 'tiles' | 'colours' | 'characters' | 'canvas' | 'export'
+
+type SectionDef = {
+  id: SectionId
+  title: string
+  /** Extra control on the section's title row (Colours: Presets). */
+  extra?: () => React.ReactNode
+  Body: (props: { actions: Actions }) => React.ReactNode
+  Icon: () => React.ReactNode
+}
+
+const SECTIONS: SectionDef[] = [
+  { id: 'motion', title: 'Motion', Body: MotionBody, Icon: MotionIcon },
+  { id: 'tiles', title: 'Tiles', Body: TilesBody, Icon: TilesIcon },
+  { id: 'colours', title: 'Colours', extra: () => <PresetMenu />, Body: () => <Swatches />, Icon: ColoursIcon },
+  { id: 'characters', title: 'Characters', Body: CharactersBody, Icon: CharactersIcon },
+  { id: 'canvas', title: 'Canvas', Body: CanvasBody, Icon: CanvasIcon },
+  { id: 'export', title: 'Export', Body: ExportBody, Icon: ExportIcon },
+]
+
+/** The side panel on larger screens, the tab bar and sheets on phones. */
 export function Panel({ actions }: { actions: Actions }) {
+  const narrow = useNarrow()
+  return narrow ? <PhoneControls actions={actions} /> : <SidePanel actions={actions} />
+}
+
+function SidePanel({ actions }: { actions: Actions }) {
   const s = useSettings()
   const open = s.panelOpen
 
@@ -53,85 +81,19 @@ export function Panel({ actions }: { actions: Actions }) {
           <span className="p-title">Field</span>
         </header>
 
-        <section className="p-section">
-          <h2>Motion</h2>
-          <div className="p-row">
-            <label className="p-label" htmlFor="p-auto">
-              Auto
-            </label>
-            <Switch.Root id="p-auto" className="p-switch" checked={s.auto} onCheckedChange={(v) => s.set({ auto: v })}>
-              <Switch.Thumb className="p-switch-thumb" />
-            </Switch.Root>
-          </div>
-          <div className="p-row">
-            <span className="p-label">Seed</span>
-            <div className="p-inline">
-              <NumberField.Root
-                className="p-num"
-                value={s.seed}
-                min={0}
-                max={999}
-                onValueChange={(v) => v != null && s.set({ seed: v })}
-              >
-                <NumberField.Group className="p-num-group">
-                  <NumberField.Decrement className="p-num-btn" aria-label="Previous seed">
-                    −
-                  </NumberField.Decrement>
-                  <NumberField.Input className="p-num-input" aria-label="Seed" />
-                  <NumberField.Increment className="p-num-btn" aria-label="Next seed">
-                    +
-                  </NumberField.Increment>
-                </NumberField.Group>
-              </NumberField.Root>
-              <button type="button" className="p-btn" onClick={() => s.set({ seed: randomSeed() })}>
-                Shuffle
-              </button>
-            </div>
-          </div>
-        </section>
-
-        <section className="p-section">
-          <h2>Tiles</h2>
-          <SliderRow label="Size" unit="px" min={8} max={40} step={1} value={s.tileSize} onChange={(v) => s.set({ tileSize: v })} />
-          <SliderRow label="Spacing" unit="px" min={0} max={6} step={0.5} value={s.gap} onChange={(v) => s.set({ gap: v })} />
-        </section>
-
-        <section className="p-section">
-          <div className="p-row p-row-head">
-            <h2>Colours</h2>
-            <PresetMenu />
-          </div>
-          <Swatches />
-        </section>
-
-        <section className="p-section">
-          <h2>Characters</h2>
-          <Segmented
-            label="Tile characters"
-            value={s.characters}
-            options={[
-              { value: 'numbers', label: 'Numbers' },
-              { value: 'custom', label: 'Custom' },
-            ]}
-            onChange={(v) => s.set({ characters: v as Characters })}
-          />
-          {s.characters === 'custom' && <Tokens />}
-        </section>
-
-        <section className="p-section">
-          <h2>Canvas</h2>
-          <Segmented
-            label="Aspect ratio"
-            value={s.aspect}
-            options={ASPECTS.map((a) => ({ value: a, label: a === 'free' ? 'Fit' : a }))}
-            onChange={(v) => s.set({ aspect: v as Aspect })}
-          />
-        </section>
-
-        <section className="p-section">
-          <h2>Export</h2>
-          <SaveButton save={actions.savePng} />
-        </section>
+        {SECTIONS.map(({ id, title, extra, Body }) => (
+          <section key={id} className="p-section">
+            {extra ? (
+              <div className="p-row p-row-head">
+                <h2>{title}</h2>
+                {extra()}
+              </div>
+            ) : (
+              <h2>{title}</h2>
+            )}
+            <Body actions={actions} />
+          </section>
+        ))}
 
         <footer className="p-foot">
           <button type="button" className="p-ghost" onClick={s.reset}>
@@ -140,6 +102,233 @@ export function Panel({ actions }: { actions: Actions }) {
         </footer>
       </aside>
     </>
+  )
+}
+
+/**
+ * Phones: a tab bar along the bottom, one short sheet per group. Tap a tab to open its
+ * sheet, tap it again (or swipe the sheet down) to close. The sheet is non-modal, so
+ * the canvas above stays live and paintable while it is open.
+ */
+function PhoneControls({ actions }: { actions: Actions }) {
+  const [tab, setTab] = useState<SectionId | null>(null)
+  const bar = useRef<HTMLElement>(null)
+  const setTabBarH = useSettings((s) => s.setTabBarH)
+  const reset = useSettings((s) => s.reset)
+
+  useLayoutEffect(() => {
+    const el = bar.current
+    if (!el) return
+    const measure = () => {
+      const h = el.getBoundingClientRect().height
+      setTabBarH(h)
+      document.documentElement.style.setProperty('--tabbar-h', `${h}px`)
+    }
+    const ro = new ResizeObserver(measure)
+    ro.observe(el)
+    measure()
+    return () => {
+      ro.disconnect()
+      setTabBarH(0)
+    }
+  }, [setTabBarH])
+
+  const section = SECTIONS.find((x) => x.id === tab)
+
+  return (
+    <>
+      <Drawer.Root
+        open={tab !== null}
+        onOpenChange={(open) => {
+          if (!open) setTab(null)
+        }}
+        modal={false}
+        disablePointerDismissal
+      >
+        <Drawer.Portal>
+          <Drawer.Viewport className="m-viewport">
+            <Drawer.Popup className="m-sheet" data-ui>
+              <span className="m-handle" aria-hidden="true" />
+              {section && (
+                <>
+                  <div className="m-head">
+                    <Drawer.Title className="m-title">{section.title}</Drawer.Title>
+                    {section.extra?.()}
+                  </div>
+                  <section.Body actions={actions} />
+                  {section.id === 'export' && (
+                    <button type="button" className="p-ghost m-reset" onClick={reset}>
+                      Reset to defaults
+                    </button>
+                  )}
+                </>
+              )}
+            </Drawer.Popup>
+          </Drawer.Viewport>
+        </Drawer.Portal>
+      </Drawer.Root>
+
+      <nav ref={bar} className="m-tabbar" data-ui aria-label="Controls">
+        {SECTIONS.map(({ id, title, Icon }) => (
+          <button
+            key={id}
+            type="button"
+            className="m-tab"
+            aria-pressed={tab === id}
+            onClick={() => setTab((cur) => (cur === id ? null : id))}
+          >
+            <Icon />
+            <span>{title}</span>
+          </button>
+        ))}
+      </nav>
+    </>
+  )
+}
+
+function MotionBody() {
+  const s = useSettings()
+  return (
+    <>
+      <div className="p-row">
+        <label className="p-label" htmlFor="p-auto">
+          Auto
+        </label>
+        <Switch.Root id="p-auto" className="p-switch" checked={s.auto} onCheckedChange={(v) => s.set({ auto: v })}>
+          <Switch.Thumb className="p-switch-thumb" />
+        </Switch.Root>
+      </div>
+      {s.auto && (
+        <SliderRow label="Cursors" unit="" min={1} max={6} step={1} value={s.cursors} onChange={(v) => s.set({ cursors: v })} />
+      )}
+      <SliderRow label="Brush size" unit="" min={5} max={100} step={1} value={s.brush} onChange={(v) => s.set({ brush: v })} />
+      <div className="p-row">
+        <span className="p-label">Seed</span>
+        <div className="p-inline">
+          <NumberField.Root
+            className="p-num"
+            value={s.seed}
+            min={0}
+            max={999}
+            onValueChange={(v) => v != null && s.set({ seed: v })}
+          >
+            <NumberField.Group className="p-num-group">
+              <NumberField.Decrement className="p-num-btn" aria-label="Previous seed">
+                −
+              </NumberField.Decrement>
+              <NumberField.Input className="p-num-input" aria-label="Seed" />
+              <NumberField.Increment className="p-num-btn" aria-label="Next seed">
+                +
+              </NumberField.Increment>
+            </NumberField.Group>
+          </NumberField.Root>
+          <button type="button" className="p-btn" onClick={() => s.set({ seed: randomSeed() })}>
+            Shuffle
+          </button>
+        </div>
+      </div>
+    </>
+  )
+}
+
+function TilesBody() {
+  const s = useSettings()
+  return (
+    <>
+      <SliderRow label="Size" unit="px" min={8} max={40} step={1} value={s.tileSize} onChange={(v) => s.set({ tileSize: v })} />
+      <SliderRow label="Spacing" unit="px" min={0} max={6} step={0.5} value={s.gap} onChange={(v) => s.set({ gap: v })} />
+    </>
+  )
+}
+
+function CharactersBody() {
+  const s = useSettings()
+  return (
+    <>
+      <Segmented
+        label="Tile characters"
+        value={s.characters}
+        options={[
+          { value: 'numbers', label: 'Numbers' },
+          { value: 'custom', label: 'Custom' },
+        ]}
+        onChange={(v) => s.set({ characters: v as Characters })}
+      />
+      {s.characters === 'custom' && <Tokens />}
+    </>
+  )
+}
+
+function CanvasBody() {
+  const s = useSettings()
+  return (
+    <Segmented
+      label="Aspect ratio"
+      value={s.aspect}
+      options={ASPECTS.map((a) => ({ value: a, label: a === 'free' ? 'Fit' : a }))}
+      onChange={(v) => s.set({ aspect: v as Aspect })}
+    />
+  )
+}
+
+function ExportBody({ actions }: { actions: Actions }) {
+  return <SaveButton save={actions.savePng} />
+}
+
+/* Tab icons: 20 px line drawings in the panel's ink. */
+function Svg(props: { children: React.ReactNode }) {
+  return (
+    <svg width="20" height="20" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      {props.children}
+    </svg>
+  )
+}
+function MotionIcon() {
+  return (
+    <Svg>
+      <path d="M2.5 12.5c2.5-6 5-6 7.5 0s5 6 7.5 0" />
+    </Svg>
+  )
+}
+function TilesIcon() {
+  return (
+    <Svg>
+      <rect x="3" y="3" width="5.5" height="5.5" rx="1" />
+      <rect x="11.5" y="3" width="5.5" height="5.5" rx="1" />
+      <rect x="3" y="11.5" width="5.5" height="5.5" rx="1" />
+      <rect x="11.5" y="11.5" width="5.5" height="5.5" rx="1" />
+    </Svg>
+  )
+}
+function ColoursIcon() {
+  return (
+    <Svg>
+      <circle cx="7.5" cy="8" r="4.5" />
+      <circle cx="12.5" cy="8" r="4.5" />
+      <circle cx="10" cy="12.5" r="4.5" />
+    </Svg>
+  )
+}
+function CharactersIcon() {
+  return (
+    <Svg>
+      <path d="M3 15.5l3.5-11 3.5 11M4.3 11.5h4.4" />
+      <path d="M12.5 15.5v-6.2a2.3 2.3 0 0 1 4.5 0v6.2M12.5 12.5h4.5" />
+    </Svg>
+  )
+}
+function CanvasIcon() {
+  return (
+    <Svg>
+      <rect x="4" y="2.5" width="12" height="15" rx="1.5" />
+    </Svg>
+  )
+}
+function ExportIcon() {
+  return (
+    <Svg>
+      <path d="M10 3v9.5M6.5 9l3.5 3.5L13.5 9M4 15.5h12" />
+    </Svg>
   )
 }
 
@@ -170,7 +359,7 @@ function SliderRow(props: {
         onValueChange={(v) => props.onChange(v as number)}
         aria-label={props.label}
       >
-        <Slider.Control className="p-slider-control">
+        <Slider.Control className="p-slider-control" data-base-ui-swipe-ignore="">
           <Slider.Track className="p-slider-track">
             <Slider.Indicator className="p-slider-fill" />
             <Slider.Thumb className="p-slider-thumb" />
@@ -188,7 +377,7 @@ function PresetMenu() {
     <Menu.Root>
       <Menu.Trigger className="p-ghost p-menu-trigger">Presets</Menu.Trigger>
       <Menu.Portal>
-        <Menu.Positioner side="bottom" align="end" sideOffset={6}>
+        <Menu.Positioner className="pop-layer" side="bottom" align="end" sideOffset={6}>
           <Menu.Popup className="pop p-menu" data-ui>
             {PRESETS.map((p) => (
               <Menu.Item key={p.id} className="p-menu-item" onClick={() => set({ colors: presetColors(p.id) })}>
@@ -302,9 +491,18 @@ function PickerPopup(props: {
   anchor?: React.RefObject<HTMLElement | null>
   children: React.ReactNode
 }) {
+  // Phones: above the swatch, centred (no room beside it).
+  const narrow = useNarrow()
   return (
     <Popover.Portal>
-      <Popover.Positioner side="left" align="start" sideOffset={10} collisionPadding={8} anchor={props.anchor}>
+      <Popover.Positioner
+        className="pop-layer"
+        side={narrow ? 'top' : 'left'}
+        align={narrow ? 'center' : 'start'}
+        sideOffset={10}
+        collisionPadding={8}
+        anchor={props.anchor}
+      >
         <Popover.Popup className="pop cp-pop" data-ui>
           <div className="cp-head">
             <Popover.Title className="cp-title">{props.title}</Popover.Title>

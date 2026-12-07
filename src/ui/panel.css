@@ -38,6 +38,17 @@
   height: 100%;
 }
 
+/* Phones: the canvas stops at the tab bar. Overlapped by the fixed bar, part of the
+   canvas failed to composite (a band of page background along the top). */
+.app[data-layout='phone'] .gl {
+  height: calc(100% - var(--tabbar-h, 57px));
+}
+
+/* Popups sit above the phone sheet (and anything else). */
+.pop-layer {
+  z-index: 20;
+}
+
 .panel,
 .reopen,
 .pop {
@@ -833,30 +844,261 @@
   padding-top: 6px;
 }
 
-/* Phones: the panel becomes a sheet along the bottom and the canvas takes the top. */
-@media (max-width: 700px) {
-  :root {
-    --sheet-h: 46dvh;
+/* ---- Phones: tab bar and one sheet per group ------------------------------------
+   Rendered instead of the side panel on narrow or short screens (src/ui/Panel.tsx).
+   Touch targets are at least 44 px, the bar pads for the home indicator, and the
+   sheet is Base UI's Drawer: swipe down to dismiss, tap the tab again to close. */
+
+.m-tabbar {
+  position: fixed;
+  z-index: 3;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  padding: 4px max(6px, env(safe-area-inset-left)) env(safe-area-inset-bottom) max(6px, env(safe-area-inset-right));
+  background: var(--panel-bg);
+  border-top: 1px solid var(--line);
+  font: 11px/1.2 system-ui, -apple-system, 'Segoe UI', sans-serif;
+  color: var(--ink-2);
+  user-select: none;
+}
+
+.m-tab {
+  display: grid;
+  justify-items: center;
+  align-content: center;
+  gap: 3px;
+  min-height: 52px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+  transition:
+    transform 160ms var(--ease-out),
+    color 150ms ease;
+}
+
+.m-tab:active {
+  transform: scale(0.94);
+}
+
+.m-tab[aria-pressed='true'] {
+  color: var(--ink);
+}
+
+.m-tab span {
+  overflow: hidden;
+  max-width: 100%;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* The sheet slides up from behind the tab bar; the area above stays live. */
+.m-viewport {
+  position: fixed;
+  z-index: 2;
+  top: 0;
+  left: 0;
+  right: 0;
+  bottom: var(--tabbar-h, 60px);
+  display: flex;
+  align-items: flex-end;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.m-sheet {
+  box-sizing: border-box;
+  width: 100%;
+  max-height: 62dvh;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 8px max(18px, env(safe-area-inset-left)) 18px max(18px, env(safe-area-inset-right));
+  background: var(--panel-bg);
+  border-top: 1px solid var(--line);
+  border-radius: 14px 14px 0 0;
+  color: var(--ink);
+  font: 14px/1.35 system-ui, -apple-system, 'Segoe UI', sans-serif;
+  -webkit-font-smoothing: antialiased;
+  pointer-events: auto;
+  outline: 0;
+  transform: translateY(var(--drawer-swipe-movement-y, 0px));
+  /* Emil / Vaul: the iOS sheet curve; a sheet arriving is the system responding. */
+  transition: transform 450ms var(--ease-drawer);
+}
+
+.m-sheet[data-starting-style],
+.m-sheet[data-ending-style] {
+  transform: translateY(100%);
+}
+
+/* No transition while the finger is down, or the sheet trails it. */
+.m-sheet[data-swiping] {
+  transition-duration: 0ms;
+  user-select: none;
+}
+
+/* A fling closes faster than a slow release. */
+.m-sheet[data-ending-style] {
+  transition-duration: calc(var(--drawer-swipe-strength, 1) * 400ms);
+}
+
+.m-handle {
+  display: block;
+  width: 36px;
+  height: 4px;
+  margin: 0 auto 10px;
+  border-radius: 999px;
+  background: var(--fill-2);
+}
+
+.m-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 32px;
+  margin-bottom: 8px;
+}
+
+.m-title {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.m-reset {
+  display: block;
+  margin: 12px auto 0;
+  font-size: 14px;
+}
+
+/* Bigger controls in the sheet: at least 44 px to touch. */
+.m-sheet .p-row {
+  min-height: 48px;
+}
+
+.m-sheet .p-btn {
+  height: 44px;
+  padding: 0 16px;
+  border-radius: 10px;
+}
+
+.m-sheet .p-switch {
+  width: 46px;
+  height: 28px;
+}
+
+.m-sheet .p-switch-thumb {
+  width: 24px;
+  height: 24px;
+}
+
+.m-sheet .p-switch-thumb[data-checked] {
+  transform: translateX(18px);
+}
+
+.m-sheet .p-num-group {
+  height: 44px;
+  border-radius: 10px;
+}
+
+.m-sheet .p-num-btn {
+  width: 40px;
+  height: 44px;
+  font-size: 18px;
+}
+
+.m-sheet .p-num-input {
+  width: 48px;
+  height: 44px;
+}
+
+.m-sheet .p-slider-control {
+  height: 40px;
+}
+
+.m-sheet .p-slider-thumb {
+  width: 24px;
+  height: 24px;
+}
+
+.m-sheet .p-seg-item {
+  height: 40px;
+  font-size: 13px;
+}
+
+.m-sheet .p-seg-thumb {
+  border-radius: 7px;
+}
+
+.m-sheet .sw-row,
+.m-sheet .tk {
+  gap: 10px;
+}
+
+.m-sheet .sw-item {
+  width: 44px;
+  height: 44px;
+  border-radius: 10px;
+}
+
+.m-sheet .tk-item {
+  width: 56px;
+  height: 44px;
+  border-radius: 10px;
+}
+
+.m-sheet .p-wide {
+  height: 48px;
+}
+
+/* Touch screens: 16 px text in fields, so iOS never zooms the page into them. */
+@media (pointer: coarse) {
+  .cp-sv {
+    aspect-ratio: 4 / 3;
   }
-  .panel {
-    top: auto;
-    left: 0;
-    width: auto;
-    height: var(--sheet-h);
-    border-left: 0;
-    border-top: 1px solid var(--line);
-    border-radius: 14px 14px 0 0;
+  /* Room for "100" at 16 px. */
+  .cp-num:last-child {
+    flex-basis: 64px;
   }
-  .panel[data-open='false'] {
-    transform: translateY(100%);
+  .cp-input,
+  .tk-item,
+  .p-num-input {
+    font-size: 16px;
   }
-  .reopen {
-    top: auto;
-    bottom: 12px;
+  .cp-pop {
+    width: min(300px, calc(100vw - 24px));
+  }
+  .cp-track-control,
+  .cp-track-rail {
+    height: 24px;
+  }
+  .cp-track-thumb {
+    width: 24px;
+    height: 24px;
+  }
+  .cp-format,
+  .cp-fields,
+  .cp-input {
+    height: 40px;
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .m-sheet {
+    transition: opacity 200ms ease;
+  }
+  .m-sheet[data-starting-style],
+  .m-sheet[data-ending-style] {
+    transform: none;
+    opacity: 0;
+  }
   .panel {
     transition: opacity 160ms ease;
   }

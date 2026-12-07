@@ -11,10 +11,13 @@ html, body, #root {
   overflow: hidden;
   position: fixed;
   inset: 0;
-  touch-action: none;
+  /* Pinch-zoom stays available (accessibility); double-tap zoom and its 300 ms tap delay
+     do not. The canvas itself takes every touch (touch-action: none, below). */
+  touch-action: manipulation;
   overscroll-behavior: none;
   -webkit-user-select: none;
   user-select: none;
+  -webkit-tap-highlight-color: transparent;
 }
 
 button, input, select, textarea {
