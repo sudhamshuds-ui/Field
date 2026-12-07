@@ -314,6 +314,17 @@
   overflow: hidden;
 }
 
+/* Focus shows on the whole control: an outline on the input itself was clipped by the
+   rounded group into two bars beside the number. */
+.p-num-group:focus-within {
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.22);
+}
+
+.p-num-input:focus,
+.p-num-input:focus-visible {
+  outline: none;
+}
+
 .p-num-btn {
   width: 24px;
   height: 28px;
