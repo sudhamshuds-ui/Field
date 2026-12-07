@@ -435,6 +435,12 @@ export function createEngine(canvas: HTMLCanvasElement, params: Params): Engine 
     viewUniforms.uCellCount.value = [cols * 2, rows * 2]
   }
 
+  /** The active palette's colours: a built-in one, or the custom stops (2 or more). */
+  function paletteColors(): string[] {
+    if (params.palette === 'custom' && params.customColors.length >= 2) return params.customColors
+    return PALETTES[params.palette as keyof typeof PALETTES] ?? PALETTES.reference
+  }
+
   function stepCoverage() {
     coverageUniforms.uPresence.value = prA.texture
     renderer.setRenderTarget(coverageRt)
@@ -504,7 +510,7 @@ export function createEngine(canvas: HTMLCanvasElement, params: Params): Engine 
     viewUniforms.uGapColor.value.set(0, 0, 0)
     // Walk the whole palette evenly into ten stops (some palettes have more than ten).
     for (let i = 0; i < 10; i++) {
-      const rgb = samplePalette(params.palette, i / 9)
+      const rgb = samplePalette(paletteColors(), i / 9)
       stopColors[i].set(rgb[0], rgb[1], rgb[2])
       stopPos[i] = i / 9
       const [L, a, b] = srgbToOklab(rgb)
@@ -582,7 +588,7 @@ export function createEngine(canvas: HTMLCanvasElement, params: Params): Engine 
 
   function writeInk(target: Vector3, t: number) {
     const wrapped = ((t % 1) + 1) % 1
-    const [L, aa, bb] = srgbToOklab(samplePalette(params.palette, wrapped))
+    const [L, aa, bb] = srgbToOklab(samplePalette(paletteColors(), wrapped))
     target.set(L, aa, bb)
   }
 
@@ -653,6 +659,7 @@ export function createEngine(canvas: HTMLCanvasElement, params: Params): Engine 
     lastTime = now
     if (canvas.width < 2 || canvas.height < 2) return
     updateUniforms(now)
+    driveAuto(now, dt)
     settleVelocity(now, dt)
     const u = pointer.x / canvas.width
     const v = pointer.y / canvas.height
@@ -694,13 +701,25 @@ export function createEngine(canvas: HTMLCanvasElement, params: Params): Engine 
 
   function onPointer(event: PointerEvent, click: boolean) {
     const target = event.target as HTMLElement | null
-    if (target?.closest('button, input, select, textarea, .panel, .tp-dfwv')) return
+    // Controls (either panel, its popovers, any form field) never paint.
+    if (target?.closest('button, input, select, textarea, [data-ui], [class*="leva-"]')) return
     const rect = canvas.getBoundingClientRect()
     const scaleX = canvas.width / Math.max(1, rect.width)
     const scaleY = canvas.height / Math.max(1, rect.height)
     const x = (event.clientX - rect.left) * scaleX
     const y = (rect.bottom - event.clientY) * scaleY
     const now = performance.now()
+    userAt = now
+    if (autoOn) {
+      // The person takes over from auto mode: start a fresh stroke where they are.
+      autoOn = false
+      releasePointer()
+    }
+    feedPointer(x, y, now, click, event.buttons)
+  }
+
+  /** One pointer sample in canvas pixels, from a real event or from auto mode. */
+  function feedPointer(x: number, y: number, now: number, click: boolean, buttons: number) {
     if (!pointer.primed) {
       pointer.primed = true
       pointer.speed = 0
@@ -735,8 +754,61 @@ export function createEngine(canvas: HTMLCanvasElement, params: Params): Engine 
     pointer.y = y
     pointer.t = now
     pointer.inside = true
-    pointer.buttons = event.buttons
+    pointer.buttons = buttons
     if (click) pointer.click = 1
+  }
+
+  // Auto mode: a virtual pointer wanders on a smooth, seed-shaped path. Its pace rises,
+  // falls and sometimes rests (so shapes get time to recede), and it clicks now and
+  // then. It feeds the same input path as a real pointer, so everything behaves alike.
+  // Any real input takes over; auto resumes after a short idle.
+  const AUTO_IDLE_MS = 2000
+  let userAt = -Infinity
+  let autoOn = false
+  let autoPath = 0
+  let autoReal = 0
+  let autoNextClick = 0
+  let autoClicks = 0
+  function seeded(k: number) {
+    const x = Math.sin(params.noiseSeed * 12.9898 + k * 78.233) * 43758.5453
+    return x - Math.floor(x)
+  }
+  function driveAuto(now: number, dt: number) {
+    const want = params.auto && now - userAt > AUTO_IDLE_MS && !document.hidden
+    if (!want) {
+      if (autoOn) {
+        autoOn = false
+        onLeave()
+      }
+      return
+    }
+    if (!autoOn) {
+      autoOn = true
+      releasePointer()
+      autoNextClick = autoReal + 1.5
+    }
+    autoReal += dt
+    const pace = Math.max(
+      0,
+      0.55 + 0.75 * Math.sin(autoReal * 0.23 + seeded(1) * 6.283) + 0.25 * Math.sin(autoReal * 0.61 + seeded(2) * 6.283),
+    )
+    autoPath += dt * pace
+    const t = autoPath
+    const u =
+      0.5 +
+      0.34 * Math.sin(t * (0.9 + seeded(3) * 0.5) + seeded(4) * 6.283) +
+      0.1 * Math.sin(t * (2.1 + seeded(5)) + seeded(6) * 6.283)
+    const v =
+      0.5 +
+      0.32 * Math.sin(t * (0.7 + seeded(7) * 0.5) + seeded(8) * 6.283) +
+      0.1 * Math.sin(t * (1.7 + seeded(9)) + seeded(10) * 6.283)
+    let click = false
+    if (autoReal >= autoNextClick && pace > 0.3) {
+      click = true
+      autoClicks += 1
+      autoNextClick = autoReal + 3 + seeded(20 + autoClicks) * 5
+    }
+    feedPointer(u * canvas.width, v * canvas.height, now, click, 0)
   }
 
   function releasePointer() {
@@ -1002,8 +1074,7 @@ export function createEngine(canvas: HTMLCanvasElement, params: Params): Engine 
 }
 
 /** Colour at t (0..1) along a palette, interpolated in sRGB between its stops. */
-function samplePalette(id: Params['palette'], t: number): [number, number, number] {
-  const colors = PALETTES[id] ?? PALETTES.reference
+function samplePalette(colors: string[], t: number): [number, number, number] {
   const x = Math.min(1, Math.max(0, t)) * (colors.length - 1)
   const i = Math.min(colors.length - 2, Math.floor(x))
   const f = x - i

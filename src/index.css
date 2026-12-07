@@ -28,12 +28,9 @@ button, input, select, textarea {
   overscroll-behavior: none;
 }
 
+/* Position and size come from the aspect-ratio setting (inline style). */
 .gl {
   position: fixed;
-  inset: 0;
-  width: 100vw;
-  height: 100vh;
-  height: 100dvh;
   display: block;
   touch-action: none;
   cursor: crosshair;

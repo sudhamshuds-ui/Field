@@ -643,7 +643,8 @@ void main() {
       }
       float sc = cell.r;
       if (sc < 0.02) continue;
-      float pad = 0.51;
+      // Half a pixel of hairline, plus half the chosen spacing, on each side.
+      float pad = 0.51 + uGap * 0.5;
       float hw = max(bmax.x - bmin.x - pad * 2.0, 0.0) * 0.5 * sc;
       float hh = max(bmax.y - bmin.y - pad * 2.0, 0.0) * 0.5 * sc;
       if (hw < 0.2 || hh < 0.2) continue;

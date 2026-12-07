@@ -6,12 +6,16 @@ export type PaletteId = 'reference' | 'iris' | 'aurora' | 'prism' | 'lagoon' | '
 export type ExportPreset = 'viewport' | '1920x1080' | '1080x1920' | '1080x1080' | '1280x720'
 
 export type Params = {
+  /** Auto mode: a virtual pointer keeps painting when nobody is. */
+  auto: boolean
+  /** Colour stops for the custom palette (used when palette is 'custom'). */
+  customColors: string[]
   tileSize: number
   gap: number
   speed: number
   strength: number
   smoothness: number
-  palette: PaletteId
+  palette: PaletteId | 'custom'
   pattern: Pattern
   noiseScale: number
   noiseSeed: number
@@ -135,6 +139,8 @@ export function paletteStops(id: PaletteId): { pos: number; color: string }[] {
 
 export function createDefaultParams(): Params {
   return {
+    auto: false,
+    customColors: ['#10206e', '#1c3ee0', '#4a3cff', '#c46bff', '#e23a9a', '#ff8a2a'],
     tileSize: 18,
     gap: 0,
     speed: 0,
@@ -159,12 +165,17 @@ export function normalize(partial: Partial<Params> | null | undefined): Params {
   const base = createDefaultParams()
   if (!partial) return base
   return {
+    auto: typeof partial.auto === 'boolean' ? partial.auto : base.auto,
+    customColors:
+      Array.isArray(partial.customColors) && partial.customColors.every((c) => typeof c === 'string')
+        ? partial.customColors.slice(0, 10)
+        : base.customColors,
     tileSize: clamp(numberish(partial.tileSize, base.tileSize), 6, 40),
     gap: clamp(numberish(partial.gap, base.gap), 0, 4),
     speed: clamp(numberish(partial.speed, base.speed), 0, 1),
     strength: clamp(numberish(partial.strength, base.strength), 0, 1),
     smoothness: clamp(numberish(partial.smoothness, base.smoothness), 0, 1),
-    palette: oneOf(partial.palette, PALETTE_IDS, base.palette),
+    palette: oneOf(partial.palette, [...PALETTE_IDS, 'custom' as const], base.palette),
     pattern: oneOf(partial.pattern, PATTERNS, base.pattern),
     noiseScale: clamp(numberish(partial.noiseScale, base.noiseScale), 0.6, 5),
     noiseSeed: clamp(numberish(partial.noiseSeed, base.noiseSeed), 0, 999),
