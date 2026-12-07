@@ -15,6 +15,7 @@ import {
   UnsignedByteType,
   Vector2,
   Vector3,
+  Vector4,
   Texture,
   VideoTexture,
   WebGLRenderer,
@@ -46,6 +47,35 @@ export type Engine = {
   ) => Promise<void>
   stopRecording: () => void
   setFpsListener: (fn: (fps: number) => void) => void
+  /**
+   * Where the piece shows, in CSS pixels from the canvas's top left, and whether it is a
+   * fixed ratio on a surround. With motion, the frame eases there from wherever it is now.
+   */
+  setFrame: (rect: FrameRect, framed: boolean, motion?: FrameMotion) => void
+  /** A PNG of just the frame, at device resolution. */
+  snapshotFrame: () => Promise<Blob>
+}
+
+export type FrameRect = { left: number; top: number; width: number; height: number }
+/** Duration in ms and a CSS-style cubic-bezier. */
+export type FrameMotion = { duration: number; bezier: [number, number, number, number] }
+
+/** A CSS cubic-bezier(x1, y1, x2, y2) as a function of progress 0..1. */
+function cubicBezier([x1, y1, x2, y2]: [number, number, number, number]) {
+  const bx = (t: number) => 3 * x1 * t * (1 - t) ** 2 + 3 * x2 * t * t * (1 - t) + t ** 3
+  const by = (t: number) => 3 * y1 * t * (1 - t) ** 2 + 3 * y2 * t * t * (1 - t) + t ** 3
+  return (x: number) => {
+    if (x <= 0) return 0
+    if (x >= 1) return 1
+    let lo = 0
+    let hi = 1
+    for (let i = 0; i < 24; i++) {
+      const mid = (lo + hi) / 2
+      if (bx(mid) < x) lo = mid
+      else hi = mid
+    }
+    return by((lo + hi) / 2)
+  }
 }
 
 export function exportSize(preset: Params['exportPreset'], canvas: HTMLCanvasElement): { w: number; h: number } {
@@ -81,7 +111,12 @@ export function createEngine(canvas: HTMLCanvasElement, params: Params): Engine 
   const camera = new OrthographicCamera(-1, 1, 1, -1, 0, 1)
   const geometry = new PlaneGeometry(2, 2)
 
+  // The visible frame (x0, y0, x1, y1 in UV, y up), shared by every pass. The canvas
+  // always covers the whole window; the frame is the part that shows the piece.
+  const frameVec = new Vector4(0, 0, 1, 1)
+
   const simUniforms = {
+    uFrame: { value: frameVec },
     uState: { value: null as TextureType | null },
     uTexel: { value: new Vector2(1 / 480, 1 / 270) },
     uResolution: { value: new Vector2(480, 270) },
@@ -128,6 +163,7 @@ export function createEngine(canvas: HTMLCanvasElement, params: Params): Engine 
   warpScene.add(new Mesh(geometry, warpMat))
 
   const presUniforms = {
+    uFrame: { value: frameVec },
     uPresence: { value: null as TextureType | null },
     uFluid: { value: null as TextureType | null },
     uPointer: { value: new Vector2(0.5, 0.5) },
@@ -174,6 +210,10 @@ export function createEngine(canvas: HTMLCanvasElement, params: Params): Engine 
   dummyMedia.minFilter = LinearFilter
 
   const viewUniforms = {
+    uFrame: { value: frameVec },
+    uSurround: { value: new Vector3(0, 0, 0) },
+    uFramed: { value: 0 },
+    uPx: { value: 1 },
     uFluid: { value: null as TextureType | null },
     uWarp: { value: null as TextureType | null },
     uPresence: { value: null as TextureType | null },
@@ -231,6 +271,7 @@ export function createEngine(canvas: HTMLCanvasElement, params: Params): Engine 
 
   // Per-tile pass: shares its uniform objects with the display pass.
   const cellUniforms = {
+    uFrame: viewUniforms.uFrame,
     uPresence: viewUniforms.uPresence,
     uFluid: viewUniforms.uFluid,
     uResolution: viewUniforms.uResolution,
@@ -260,7 +301,7 @@ export function createEngine(canvas: HTMLCanvasElement, params: Params): Engine 
   const cellScene = new Scene()
   cellScene.add(new Mesh(geometry, cellMat))
 
-  const coverageUniforms = { uPresence: { value: null as TextureType | null } }
+  const coverageUniforms = { uPresence: { value: null as TextureType | null }, uFrame: { value: frameVec } }
   const coverageMat = new ShaderMaterial({
     glslVersion: GLSL3,
     vertexShader: VERT,
@@ -725,6 +766,33 @@ export function createEngine(canvas: HTMLCanvasElement, params: Params): Engine 
     pointer.movedThisFrame = false
   }
 
+  // Frame animation state: x0, y0, x1, y1 (UV) and how framed (0 Fit, 1 fixed ratio).
+  const frame = {
+    cur: [0, 0, 1, 1, 0] as [number, number, number, number, number],
+    from: [0, 0, 1, 1, 0] as [number, number, number, number, number],
+    to: [0, 0, 1, 1, 0] as [number, number, number, number, number],
+    t0: 0,
+    duration: 0,
+    ease: null as ((x: number) => number) | null,
+  }
+
+  function applyFrame(f: [number, number, number, number, number]) {
+    frame.cur = f
+    frameVec.set(f[0], f[1], f[2], f[3])
+    viewUniforms.uFramed.value = f[4]
+    // Surround: black for Fit, a dark grey (#16161b) around a fixed ratio.
+    viewUniforms.uSurround.value.set((0x16 / 255) * f[4], (0x16 / 255) * f[4], (0x1b / 255) * f[4])
+  }
+
+  function stepFrame(now: number) {
+    viewUniforms.uPx.value = canvas.width / Math.max(1, canvas.clientWidth)
+    if (!frame.ease) return
+    const k = Math.min(1, (now - frame.t0) / Math.max(1, frame.duration))
+    const e = frame.ease(k)
+    applyFrame(frame.from.map((a, i) => a + (frame.to[i] - a) * e) as typeof frame.cur)
+    if (k >= 1) frame.ease = null
+  }
+
   function renderFrame(now: number) {
     const rawDt = Math.max(0.001, (now - lastTime) / 1000)
     const dt = Math.min(0.2, rawDt)
@@ -732,6 +800,7 @@ export function createEngine(canvas: HTMLCanvasElement, params: Params): Engine 
     lastTime = now
     if (canvas.width < 2 || canvas.height < 2) return
     updateUniforms(now)
+    stepFrame(now)
     driveAuto(now, dt)
     settleVelocity(now, dt)
     const u = pointer.x / canvas.width
@@ -880,7 +949,10 @@ export function createEngine(canvas: HTMLCanvasElement, params: Params): Engine 
       autoClicks += 1
       autoNextClick = autoReal + 3 + seeded(20 + autoClicks) * 5
     }
-    feedPointer(u * canvas.width, v * canvas.height, now, click, 0)
+    // The path runs inside the frame.
+    const fx = frameVec.x + u * (frameVec.z - frameVec.x)
+    const fy = frameVec.y + v * (frameVec.w - frameVec.y)
+    feedPointer(fx * canvas.width, fy * canvas.height, now, click, 0)
   }
 
   function releasePointer() {
@@ -902,14 +974,12 @@ export function createEngine(canvas: HTMLCanvasElement, params: Params): Engine 
     releasePointer()
   }
 
+  /** Only the frame paints: the surround, the panel and anything else count as outside. */
   const overCanvas = (event: PointerEvent) => {
     const rect = canvas.getBoundingClientRect()
-    return (
-      event.clientX >= rect.left &&
-      event.clientX <= rect.right &&
-      event.clientY >= rect.top &&
-      event.clientY <= rect.bottom
-    )
+    const u = (event.clientX - rect.left) / Math.max(1, rect.width)
+    const v = (rect.bottom - event.clientY) / Math.max(1, rect.height)
+    return u >= frameVec.x && u <= frameVec.z && v >= frameVec.y && v <= frameVec.w
   }
   const pointerDown = (event: PointerEvent) => {
     if (!overCanvas(event)) return
@@ -1137,6 +1207,49 @@ export function createEngine(canvas: HTMLCanvasElement, params: Params): Engine 
       return done
     },
     stopRecording,
+    setFrame(rect, framed, motion) {
+      const cw = Math.max(1, canvas.clientWidth)
+      const ch = Math.max(1, canvas.clientHeight)
+      const to: [number, number, number, number, number] = [
+        rect.left / cw,
+        1 - (rect.top + rect.height) / ch,
+        (rect.left + rect.width) / cw,
+        1 - rect.top / ch,
+        framed ? 1 : 0,
+      ]
+      if (!motion || motion.duration <= 0 || reduceMotion) {
+        frame.from = to
+        frame.to = to
+        frame.ease = null
+        applyFrame(to)
+        return
+      }
+      // Retarget from wherever the frame is right now, so interrupting is smooth.
+      frame.from = frame.cur.slice() as typeof frame.cur
+      frame.to = to
+      frame.t0 = performance.now()
+      frame.duration = motion.duration
+      frame.ease = cubicBezier(motion.bezier)
+    },
+    snapshotFrame() {
+      paused = true
+      renderFrame(performance.now())
+      const sx = Math.round(frameVec.x * canvas.width)
+      const sw = Math.max(1, Math.round((frameVec.z - frameVec.x) * canvas.width))
+      const sy = Math.round((1 - frameVec.w) * canvas.height)
+      const sh = Math.max(1, Math.round((frameVec.w - frameVec.y) * canvas.height))
+      const out = document.createElement('canvas')
+      out.width = sw
+      out.height = sh
+      const ctx = out.getContext('2d')
+      // Copy in the same task as the render: the drawing buffer is not preserved.
+      ctx?.drawImage(canvas, sx, sy, sw, sh, 0, 0, sw, sh)
+      paused = false
+      if (!ctx) return Promise.reject(new Error('Could not export PNG.'))
+      return new Promise((resolve, reject) => {
+        out.toBlob((blob) => (blob ? resolve(blob) : reject(new Error('Could not export PNG.'))), 'image/png')
+      })
+    },
     setFpsListener(fn) {
       fpsListener = fn
     },

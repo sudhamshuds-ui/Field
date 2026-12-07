@@ -1,5 +1,5 @@
 /* Layout and controls. The panel is a slim, solid, full-height column on the right (no
-   glass); the canvas lives in the region to its left, so no tiles sit under it. Sizes
+   glass); the piece shows in the frame to its left, so no tiles sit under it. Sizes
    follow the Figma frame: a 282 px panel, 12 px type, 28 px controls.
    Motion follows Emil's rules: press feedback on every control, popups scale from their
    trigger, keyboard toggles (H) are instant. */
@@ -21,40 +21,21 @@
   --checker: repeating-conic-gradient(#8a8a8a 0 25%, #c8c8c8 0 50%) 50% / 8px 8px;
 }
 
-/* The strip under the panel matches the panel, so when the canvas region narrows ahead
-   of the panel sliding in, the slide reads as one surface arriving, not a black gap. */
+/* Behind everything; the canvas covers it. */
 .app {
   position: fixed;
   inset: 0;
   background: var(--panel-bg);
 }
 
-/* The canvas region: everything left of the panel. */
-.region {
-  position: absolute;
-  inset: 0 var(--panel-w) 0 0;
-  overflow: hidden;
-  background: #000;
-}
-
-.app[data-panel='closed'] .region {
-  right: 0;
-}
-
-/* A fixed ratio sits on a dark grey surround with a hairline edge, so the canvas
-   boundary is always visible against black. */
-.region[data-framed] {
-  background: var(--surround);
-}
-
-.region[data-framed] .gl {
-  box-shadow:
-    0 0 0 1px rgba(255, 255, 255, 0.1),
-    0 24px 64px rgba(0, 0, 0, 0.55);
-}
-
+/* The canvas covers the whole window, under the panel too. The engine draws the frame
+   (the part that shows the piece) and the surround around a fixed ratio, and eases the
+   frame when the panel or the ratio changes, so nothing ever resizes or stretches. */
 .gl {
-  position: absolute;
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
 }
 
 .panel,
@@ -852,12 +833,6 @@
 @media (max-width: 700px) {
   :root {
     --sheet-h: 46dvh;
-  }
-  .region {
-    inset: 0 0 var(--sheet-h) 0;
-  }
-  .app[data-panel='closed'] .region {
-    bottom: 0;
   }
   .panel {
     top: auto;

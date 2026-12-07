@@ -23,6 +23,8 @@ uniform float uDamp;
 uniform float uBlur;
 uniform vec2 uVel;
 uniform float uTime;
+// The visible frame (x0, y0, x1, y1 in UV, y up). Waves live and reflect inside it.
+uniform vec4 uFrame;
 
 float hash21(vec2 p) {
   return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
@@ -44,10 +46,16 @@ float impulseAt(vec2 uv) {
 // Mirror at the frame: a sample past the edge reads the edge itself, so the wave
 // has no slope across the border and reflects back instead of being absorbed.
 float sampleH(vec2 uv) {
-  return texture(uState, clamp(uv, uTexel * 0.5, 1.0 - uTexel * 0.5)).r;
+  vec2 lo = max(uFrame.xy + uTexel * 0.5, uTexel * 0.5);
+  vec2 hi = min(uFrame.zw - uTexel * 0.5, 1.0 - uTexel * 0.5);
+  return texture(uState, clamp(uv, lo, hi)).r;
 }
 
 void main() {
+  if (any(lessThan(vUv, uFrame.xy)) || any(greaterThan(vUv, uFrame.zw))) {
+    fragColor = vec4(0.0, 0.0, 0.0, 1.0);
+    return;
+  }
   vec4 s = texture(uState, vUv);
   float h = s.r;
   float vel = s.g;
@@ -109,6 +117,7 @@ uniform vec2 uPrevPointer;
 uniform float uStir;
 uniform sampler2D uCoverage;
 uniform float uBudget;
+uniform vec4 uFrame;
 uniform float uTilePx;
 uniform vec3 uInk;
 uniform vec3 uCrestInk;
@@ -230,7 +239,9 @@ void main() {
     dye = mix(dye, ink, 1.0 - pow(1.0 - take, k));
   }
   p = clamp(p + add * k * (1.0 - p * 0.35), 0.0, 1.0);
-  if (p < 0.008) {
+  // Nothing lives outside the frame: when the frame shrinks, tiles beyond it are gone.
+  bool outside = any(lessThan(vUv, uFrame.xy)) || any(greaterThan(vUv, uFrame.zw));
+  if (p < 0.008 || outside) {
     p = 0.0;
     dye = vec3(0.0);
   }
@@ -247,6 +258,8 @@ uniform float uNoiseIntensity;
 uniform float uNoiseScale;
 uniform float uNoiseSpeed;
 uniform float uPattern;
+// The visible frame (x0, y0, x1, y1 in UV, y up).
+uniform vec4 uFrame;
 
 vec3 mod289(vec3 x) { return x - floor(x * (1.0 / 289.0)) * 289.0; }
 vec2 mod289(vec2 x) { return x - floor(x * (1.0 / 289.0)) * 289.0; }
@@ -354,7 +367,9 @@ float detailAt(vec2 p) {
 
 // Tiles run full size to the frame; only the outermost sliver eases off.
 float edgeMask(vec2 uv) {
-  vec2 q = abs(uv - vec2(0.5)) * 2.0;
+  vec2 c = (uFrame.xy + uFrame.zw) * 0.5;
+  vec2 hs = max((uFrame.zw - uFrame.xy) * 0.5, vec2(1e-4));
+  vec2 q = abs(uv - c) / hs;
   float r = max(q.x, q.y);
   return 1.0 - smoothstep(0.985, 1.02, r);
 }
@@ -467,6 +482,11 @@ out vec4 fragColor;
 ${FIELD_COMMON}
 uniform sampler2D uCells;
 uniform ivec2 uCellCount;
+// Around the frame: surround colour (sRGB), how framed it is (0 for Fit, 1 for a fixed
+// ratio, eased between), and one CSS pixel in device pixels.
+uniform vec3 uSurround;
+uniform float uFramed;
+uniform float uPx;
 uniform float uSplitAt;
 uniform sampler2D uWarp;
 uniform sampler2D uPresence;
@@ -580,7 +600,9 @@ float colEdge(float col, float row) {
   float y = uOrigin.y + (row + 0.5) * uTile;
   vec2 uv = vec2(x, y) / max(uResolution, vec2(1.0));
   // The outer frame stays put, so the mesh is anchored to the screen edge.
-  float pin = smoothstep(0.0, uTile, x) * smoothstep(0.0, uTile, uResolution.x - x);
+  float fx0 = uFrame.x * uResolution.x;
+  float fx1 = uFrame.z * uResolution.x;
+  float pin = smoothstep(0.0, uTile, x - fx0) * smoothstep(0.0, uTile, fx1 - x);
   float push = texture(uWarp, uv).r * uShift * uTile * 8.0 * pin;
   // Each edge may move up to 0.46 of a tile; two neighbours moving toward each other
   // still leave the cell 0.08 of a tile wide, so edges never cross.
@@ -592,14 +614,42 @@ float rowEdge(float row, float col) {
   float y = uOrigin.y + row * uTile;
   float x = uOrigin.x + (col + 0.5) * uTile;
   vec2 uv = vec2(x, y) / max(uResolution, vec2(1.0));
-  float pin = smoothstep(0.0, uTile, y) * smoothstep(0.0, uTile, uResolution.y - y);
+  float fy0 = uFrame.y * uResolution.y;
+  float fy1 = uFrame.w * uResolution.y;
+  float pin = smoothstep(0.0, uTile, y - fy0) * smoothstep(0.0, uTile, fy1 - y);
   float push = texture(uWarp, uv).g * uShift * uTile * 8.0 * pin;
   float cap = uTile * 0.46;
   return y + clamp(push, -cap, cap);
 }
 
+/** Outside the frame: the surround, with a hairline edge and a soft shadow below it. */
+vec3 surroundAt(vec2 frag) {
+  vec2 lo = uFrame.xy * uResolution;
+  vec2 hi = uFrame.zw * uResolution;
+  vec2 d2 = max(lo - frag, frag - hi);
+  float d = length(max(d2, 0.0)) + min(max(d2.x, d2.y), 0.0);
+  vec3 col = uSurround;
+  // Shadow falls a little below the frame (y is up, so shift the frame down).
+  vec2 sd2 = max(lo - vec2(0.0, 24.0 * uPx) - frag, frag - (hi - vec2(0.0, 24.0 * uPx)));
+  float sd = length(max(sd2, 0.0));
+  col *= 1.0 - 0.55 * uFramed * exp(-sd / (40.0 * uPx));
+  float line = 1.0 - smoothstep(0.0, uPx, d);
+  col = mix(col, vec3(1.0), 0.1 * uFramed * line);
+  return col;
+}
+
 void main() {
   vec2 frag = gl_FragCoord.xy;
+  {
+    vec2 lo = uFrame.xy * uResolution;
+    vec2 hi = uFrame.zw * uResolution;
+    if (frag.x < lo.x || frag.y < lo.y || frag.x >= hi.x || frag.y >= hi.y) {
+      // Written as is: the surround is specified in display colour (#16161b), unlike
+      // the tile colours, which go through toLinear like they always have.
+      fragColor = vec4(surroundAt(frag), 1.0);
+      return;
+    }
+  }
   vec2 local = frag - uOrigin;
   if (local.x < 0.0 || local.y < 0.0 || local.x >= uGridSize.x || local.y >= uGridSize.y) {
     fragColor = vec4(toLinear(uBackground), 1.0);
@@ -814,11 +864,12 @@ void main() {
 export const COVERAGE_FRAG = /* glsl */ `
 out vec4 fragColor;
 uniform sampler2D uPresence;
+uniform vec4 uFrame;
 void main() {
   float lit = 0.0;
   for (int y = 0; y < 18; y++) {
     for (int x = 0; x < 32; x++) {
-      vec2 uv = (vec2(float(x), float(y)) + 0.5) / vec2(32.0, 18.0);
+      vec2 uv = mix(uFrame.xy, uFrame.zw, (vec2(float(x), float(y)) + 0.5) / vec2(32.0, 18.0));
       lit += smoothstep(0.06, 0.2, texture(uPresence, uv).r);
     }
   }

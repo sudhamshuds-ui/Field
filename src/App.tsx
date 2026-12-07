@@ -1,5 +1,5 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { createEngine, type Engine } from './engine/createEngine.ts'
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { createEngine, type Engine, type FrameMotion, type FrameRect } from './engine/createEngine.ts'
 import { createDefaultParams, type Params } from './params.ts'
 import { aspectRatio, useSettings } from './settings.ts'
 import { download, stamp } from './lib/download.ts'
@@ -16,15 +16,13 @@ const FRAME_MARGIN = 28
 
 export default function App() {
   const canvasRef = useRef<HTMLCanvasElement>(null)
-  const regionRef = useRef<HTMLDivElement>(null)
   const engineRef = useRef<Engine | null>(null)
   const paramsRef = useRef<Params>(createDefaultParams())
   const [bootError, setBootError] = useState<string | null>(null)
   const aspect = useSettings((s) => s.aspect)
   const panelOpen = useSettings((s) => s.panelOpen)
-  const region = useElementSize(regionRef)
-  const ratio = aspectRatio(aspect)
-  const box = canvasBox(region, ratio)
+  const panelInstant = useSettings((s) => s.panelInstant)
+  const viewport = useViewport()
 
   // Settings flow into the params object the engine reads every frame.
   useEffect(() => {
@@ -59,6 +57,27 @@ export default function App() {
     }
   }, [])
 
+  // The frame: where the piece shows. The canvas never resizes for the panel or the
+  // ratio; the frame eases instead, so the picture never stretches or jumps.
+  const prev = useRef({ aspect, panelOpen, first: true })
+  useEffect(() => {
+    const engine = engineRef.current
+    if (!engine) return
+    const ratio = aspectRatio(aspect)
+    const rect = frameRect(viewport, panelOpen, ratio)
+    let motion: FrameMotion | undefined
+    const was = prev.current
+    if (!was.first && was.aspect !== aspect) {
+      // Morphing on screen: Emil's strong ease-in-out.
+      motion = { duration: 450, bezier: [0.77, 0, 0.175, 1] }
+    } else if (!was.first && was.panelOpen !== panelOpen && !panelInstant) {
+      // Moving with the panel: the same drawer curve and timing as its slide.
+      motion = { duration: panelOpen ? 280 : 220, bezier: [0.32, 0.72, 0, 1] }
+    }
+    prev.current = { aspect, panelOpen, first: false }
+    engine.setFrame(rect, ratio != null, motion)
+  }, [aspect, panelOpen, panelInstant, viewport])
+
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       const el = event.target as HTMLElement | null
@@ -74,10 +93,8 @@ export default function App() {
   const actions: Actions = {
     savePng: async () => {
       const engine = engineRef.current
-      const canvas = canvasRef.current
-      if (!engine || !canvas) throw new Error('Not ready')
-      const blob = await engine.snapshot(canvas.width, canvas.height)
-      download(blob, `field-${stamp()}.png`)
+      if (!engine) throw new Error('Not ready')
+      download(await engine.snapshotFrame(), `field-${stamp()}.png`)
     },
     toggleFullscreen: () => void toggleFullscreen(),
   }
@@ -92,21 +109,22 @@ export default function App() {
 
   return (
     <div className="app" data-panel={panelOpen ? 'open' : 'closed'}>
-      <div ref={regionRef} className="region" data-framed={ratio ? '' : undefined}>
-        <canvas
-          ref={canvasRef}
-          className="gl"
-          style={{ left: box.left, top: box.top, width: box.width, height: box.height }}
-        />
-      </div>
+      <canvas ref={canvasRef} className="gl" />
       <Panel actions={actions} />
     </div>
   )
 }
 
-/** Fit fills the region; a fixed ratio is the largest such box inside a margin, centred. */
-function canvasBox(region: { width: number; height: number }, ratio: number | null) {
-  const { width: rw, height: rh } = region
+type Viewport = { width: number; height: number; narrow: boolean }
+
+/** Must match --panel-w and the phone sheet in panel.css. */
+const PANEL_W = 282
+const SHEET = 0.46
+
+/** The region left of the panel (or above the sheet), then Fit or a centred ratio box. */
+function frameRect(vp: Viewport, panelOpen: boolean, ratio: number | null): FrameRect {
+  const rw = vp.narrow || !panelOpen ? vp.width : vp.width - PANEL_W
+  const rh = vp.narrow && panelOpen ? vp.height * (1 - SHEET) : vp.height
   if (!ratio) return { left: 0, top: 0, width: rw, height: rh }
   const aw = Math.max(2, rw - FRAME_MARGIN * 2)
   const ah = Math.max(2, rh - FRAME_MARGIN * 2)
@@ -115,21 +133,16 @@ function canvasBox(region: { width: number; height: number }, ratio: number | nu
   return { left: (rw - width) / 2, top: (rh - height) / 2, width, height }
 }
 
-function useElementSize(ref: React.RefObject<HTMLElement | null>) {
-  const [size, setSize] = useState({ width: window.innerWidth, height: window.innerHeight })
-  useLayoutEffect(() => {
-    const el = ref.current
-    if (!el) return
-    const measure = () =>
-      setSize((s) =>
-        s.width === el.clientWidth && s.height === el.clientHeight ? s : { width: el.clientWidth, height: el.clientHeight },
-      )
-    const ro = new ResizeObserver(measure)
-    ro.observe(el)
-    measure()
-    return () => ro.disconnect()
-  }, [ref])
-  return size
+function useViewport(): Viewport {
+  const key = useSyncExternalStore(
+    (notify) => {
+      window.addEventListener('resize', notify)
+      return () => window.removeEventListener('resize', notify)
+    },
+    () => `${window.innerWidth}x${window.innerHeight}x${window.matchMedia('(max-width: 700px)').matches ? 1 : 0}`,
+  )
+  const [width, height, narrow] = key.split('x').map(Number)
+  return useMemo(() => ({ width, height, narrow: narrow === 1 }), [width, height, narrow])
 }
 
 async function toggleFullscreen() {
