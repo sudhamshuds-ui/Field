@@ -142,7 +142,6 @@ export function Panel({ actions }: { actions: Actions }) {
           <button type="button" className="p-btn p-wide p-primary" onClick={actions.savePng}>
             Save PNG
           </button>
-          <p className="p-note">MP4, PNG sequence and Record arrive in step 2.</p>
         </section>
 
         <footer className="p-foot">
