@@ -1,8 +1,12 @@
 import { CanvasTexture, ClampToEdgeWrapping, LinearFilter, LinearMipmapLinearFilter, NoColorSpace, type Texture } from 'three'
-const CELL = 128
+// 96 px a glyph keeps the atlas under 8192 px wide (a common GPU texture limit) even
+// with the extra characters custom tile text can add.
+const CELL = 96
+/** Most extra characters (beyond the base set) the atlas will hold. */
+const MAX_EXTRA = 28
 export const SYMBOLS = '+-×÷=#*%/<>°·~^|'
-const CHARS = `0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ${SYMBOLS}`
-export const SLOT_COUNT = CHARS.length
+const BASE_CHARS = Array.from(`0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ${SYMBOLS}`)
+export const SLOT_COUNT = BASE_CHARS.length
 export const SYMBOL_BASE = 36
 export const SYMBOL_COUNT = SYMBOLS.length
 const WORD_W = 320
@@ -20,6 +24,40 @@ export class GlyphAtlas {
   private readonly wordCanvas = document.createElement('canvas')
   private pending = ''
   private token = 0
+  /** Every character the atlas holds: the base set, then any extra ones in use. */
+  private chars: string[] = [...BASE_CHARS]
+
+  get slotCount() {
+    return this.chars.length
+  }
+
+  /**
+   * Atlas slot of each character in these strings, adding any it lacks (so custom
+   * tile text can use any letter, symbol or emoji). Redraws only when the set changes.
+   */
+  slotsFor(texts: string[]): number[][] {
+    let added = false
+    const out = texts.map((text) =>
+      Array.from(text).map((ch) => {
+        let i = this.chars.indexOf(ch)
+        if (i < 0) {
+          if (this.chars.length - BASE_CHARS.length >= MAX_EXTRA) return -1
+          this.chars.push(ch)
+          i = this.chars.length - 1
+          added = true
+        }
+        return i
+      }),
+    )
+    if (added) {
+      // Drop extras no text uses any more, then rebuild once.
+      const used = new Set(texts.flatMap((t) => Array.from(t)))
+      this.chars = [...BASE_CHARS, ...this.chars.slice(BASE_CHARS.length).filter((c) => used.has(c))]
+      this.drawChars()
+      return this.slotsFor(texts)
+    }
+    return out
+  }
 
   constructor() {
     this.charTexture = this.makeTexture(this.charCanvas)
@@ -57,7 +95,13 @@ export class GlyphAtlas {
 
   private drawChars() {
     const canvas = this.charCanvas
-    canvas.width = CELL * CHARS.length
+    const chars = this.chars
+    const width = CELL * chars.length
+    if (canvas.width !== width && canvas.width > 0) {
+      // A texture's size is fixed once uploaded: let three.js make a new one.
+      this.charTexture.dispose()
+    }
+    canvas.width = width
     canvas.height = CELL
     const ctx = canvas.getContext('2d')
     if (!ctx) return
@@ -65,8 +109,8 @@ export class GlyphAtlas {
     ctx.fillStyle = '#ffffff'
     ctx.textAlign = 'center'
     ctx.textBaseline = 'middle'
-    for (let i = 0; i < CHARS.length; i++) {
-      const ch = CHARS[i]
+    for (let i = 0; i < chars.length; i++) {
+      const ch = chars[i]
       let size = Math.floor(CELL * 0.74)
       ctx.font = `${FONT_WEIGHT} ${size}px ${FONT_FAMILY}`
       while (ctx.measureText(ch).width > CELL * 0.84 && size > 16) {

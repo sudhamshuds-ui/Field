@@ -7,7 +7,7 @@ The look follows the reference video: liquid shapes made of numbered tiles on bl
 ## Locked
 
 - The picture is a flat mesh of tiles with characters inside, on black. No 3D, no face, no logo, no captions, and no words mode.
-- There is no controls panel. The picture is fixed: tile size 18, gap 0, seed 18, numbers, speed 0, ripple strength 0.42, smoothness 0.82, persistence 0.50, reveal radius 0.42, Reference palette.
+- A controls panel sits in a solid column on the right; the canvas lives in the region to its left, never under it. H or Hide collapses the panel to a Controls pill and the canvas takes the full width. The panel sets: auto mode and seed, tile size and spacing, colour stops (with presets), tile characters (numbers, or custom boxes of one or two characters), aspect ratio (Fit, 16:9, 9:16, 1:1, 4:5) and fullscreen, and export. A fixed ratio shows the canvas on a dark grey surround with a hairline edge. Defaults: tile size 18, spacing 0, seed 18, numbers, Reference colours, Fit, auto off; speed 0, ripple strength 0.42, smoothness 0.82, persistence 0.50, reveal radius 0.42.
 - Motion stays smooth and calm. It never becomes chaotic.
 - **Shapes.** Strokes paint smooth, round, liquid shapes. There are no ragged noise cuts and no random holes. A slow, large wobble keeps rims organic.
 - **Graded rim.** Inside a shape tiles are full size. Toward its rim they step down in size, and a tile on the rim splits once into four quarter tiles, each sized by its own paint. One level only, never deeper.
@@ -30,7 +30,7 @@ The look follows the reference video: liquid shapes made of numbered tiles on bl
 3. A click sends a larger ripple that travels, darkens tiles as it passes, and bounces off the frame. Tiles under the cursor stay full size, and the numbers stay white.
 4. After the pointer stops, the batch shrinks to zero once. It does not fade, and it does not reappear. After the wave dies: no buzzing, and the mesh offset is gone.
 5. Near the edge: tiles stay full size and the outer mesh edge does not move.
-6. No panel and no Hide button. F toggles fullscreen and keeps the picture. The canvas has no margin.
+6. The panel is on the right and no tiles appear under it. H collapses it to a Controls pill and the canvas fills the window. F toggles fullscreen and keeps the picture. A fixed ratio shows its edge on a grey surround.
 7. Moving the pointer shifts tiles only near it. A cluster far from the pointer does not travel with the cursor.
 8. No tile crosses a neighbour. A ripple stretches some cells and squashes others, and the shared edge moves with both.
 9. A finger drag on a phone spawns and ripples. A tap clicks. Lifting the finger does not leave a stuck pointer.

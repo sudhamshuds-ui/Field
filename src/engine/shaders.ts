@@ -500,6 +500,10 @@ uniform float uHasMedia;
 uniform float uMediaBlend;
 uniform vec2 uMediaSize;
 uniform float uSlotCount;
+// Custom tile text: up to 16 entries, each the atlas slots of its two characters
+// (-1 for none). The tile's field value picks the entry.
+uniform vec2 uTokens[16];
+uniform float uTokenCount;
 
 float luma(vec3 c) {
   return dot(c, vec3(0.299, 0.587, 0.114));
@@ -711,6 +715,40 @@ void main() {
       else if (lp.x >= gw - overlap && lp.x <= total) {
         float lx = lp.x - (gw - overlap);
         alpha = glyphAlpha(ones, vec2(lx / gw, uvy));
+      }
+    }
+  } else if (uContent > 3.5 && uTokenCount > 0.5 && gh >= 3.0) {
+    // Same value the two-digit numbers show, taken modulo the list, so every box gets
+    // used evenly and a tile's text still changes as its colour does.
+    int ti = int(mod(floor(numField * 100.0), uTokenCount));
+    vec2 tk = uTokens[ti];
+    if (tk.y < 0.0 && tk.x >= 0.0) {
+      // One character: centred, like a letter.
+      float gw = gh;
+      float fit = min(1.0, (tileSize.x * 0.9) / max(gw, 0.001));
+      gw *= fit;
+      gh *= fit;
+      vec2 lp = frag - (center - vec2(gw, gh) * 0.5);
+      if (lp.x >= 0.0 && lp.y >= 0.0 && lp.x <= gw && lp.y <= gh) {
+        alpha = glyphAlpha(tk.x, vec2(lp.x / gw, lp.y / gh));
+      }
+    } else if (tk.x >= 0.0) {
+      // Two characters, set like the two-digit numbers.
+      float gw = gh;
+      float overlap = gw * 0.2;
+      float total = gw * 2.0 - overlap;
+      float fit = min(1.0, (tileSize.x * 0.92) / max(total, 0.001));
+      gw *= fit;
+      gh *= fit;
+      overlap *= fit;
+      total = gw * 2.0 - overlap;
+      vec2 lp = frag - vec2(center.x - total * 0.5, center.y - gh * 0.5);
+      if (lp.y >= 0.0 && lp.y <= gh) {
+        float uvy = lp.y / gh;
+        if (lp.x >= 0.0 && lp.x <= gw) alpha = glyphAlpha(tk.x, vec2(lp.x / gw, uvy));
+        else if (lp.x >= gw - overlap && lp.x <= total) {
+          alpha = glyphAlpha(tk.y, vec2((lp.x - (gw - overlap)) / gw, uvy));
+        }
       }
     }
   } else if (uContent > 1.5 && uContent < 2.5 && gh >= 3.0) {

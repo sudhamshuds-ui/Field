@@ -1,7 +1,7 @@
 import { clamp } from './lib/color.ts'
 
 export type Pattern = 'simplex' | 'worley' | 'ridged'
-export type ContentMode = 'numbers' | 'letters' | 'symbols' | 'none'
+export type ContentMode = 'numbers' | 'letters' | 'symbols' | 'none' | 'tokens'
 export type PaletteId = 'reference' | 'iris' | 'aurora' | 'prism' | 'lagoon' | 'heat' | 'ember'
 export type ExportPreset = 'viewport' | '1920x1080' | '1080x1920' | '1080x1080' | '1280x720'
 
@@ -10,6 +10,8 @@ export type Params = {
   auto: boolean
   /** Colour stops for the custom palette (used when palette is 'custom'). */
   customColors: string[]
+  /** Tile text when content is 'tokens': each entry is one or two characters. */
+  tokens: string[]
   tileSize: number
   gap: number
   speed: number
@@ -31,7 +33,7 @@ export type Params = {
 
 export const PALETTE_IDS: PaletteId[] = ['reference', 'iris', 'aurora', 'prism', 'lagoon', 'heat', 'ember']
 export const PATTERNS: Pattern[] = ['simplex', 'worley', 'ridged']
-export const CONTENTS: ContentMode[] = ['numbers', 'letters', 'symbols', 'none']
+export const CONTENTS: ContentMode[] = ['numbers', 'letters', 'symbols', 'none', 'tokens']
 export const EXPORTS: ExportPreset[] = ['viewport', '1920x1080', '1080x1920', '1080x1080', '1280x720']
 
 /** Ten stops, evenly walked by the shader with a smoothstep between each pair. */
@@ -141,6 +143,7 @@ export function createDefaultParams(): Params {
   return {
     auto: false,
     customColors: ['#10206e', '#1c3ee0', '#4a3cff', '#c46bff', '#e23a9a', '#ff8a2a'],
+    tokens: ['AI', 'ML', '01', '10'],
     tileSize: 18,
     gap: 0,
     speed: 0,
@@ -170,6 +173,10 @@ export function normalize(partial: Partial<Params> | null | undefined): Params {
       Array.isArray(partial.customColors) && partial.customColors.every((c) => typeof c === 'string')
         ? partial.customColors.slice(0, 10)
         : base.customColors,
+    tokens:
+      Array.isArray(partial.tokens) && partial.tokens.every((t) => typeof t === 'string')
+        ? partial.tokens.slice(0, 16)
+        : base.tokens,
     tileSize: clamp(numberish(partial.tileSize, base.tileSize), 6, 40),
     gap: clamp(numberish(partial.gap, base.gap), 0, 4),
     speed: clamp(numberish(partial.speed, base.speed), 0, 1),

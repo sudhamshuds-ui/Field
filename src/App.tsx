@@ -1,24 +1,29 @@
-import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createEngine, type Engine } from './engine/createEngine.ts'
 import { createDefaultParams, type Params } from './params.ts'
-import { aspectRatio, useSettings, type PanelKind } from './settings.ts'
+import { aspectRatio, useSettings } from './settings.ts'
 import { download, stamp } from './lib/download.ts'
-import { BasePanel } from './ui/BasePanel.tsx'
-import { LevaPanel } from './ui/LevaPanel.tsx'
+import { Panel } from './ui/Panel.tsx'
 
 export type Actions = {
   savePng: () => void
   toggleFullscreen: () => void
 }
 
+/** Room left around a fixed-ratio canvas so its edge reads against the surround. */
+const FRAME_MARGIN = 28
+
 export default function App() {
   const canvasRef = useRef<HTMLCanvasElement>(null)
+  const regionRef = useRef<HTMLDivElement>(null)
   const engineRef = useRef<Engine | null>(null)
   const paramsRef = useRef<Params>(createDefaultParams())
   const [bootError, setBootError] = useState<string | null>(null)
-  const panel = usePanelKind()
   const aspect = useSettings((s) => s.aspect)
-  const box = useCanvasBox(aspectRatio(aspect))
+  const panelOpen = useSettings((s) => s.panelOpen)
+  const region = useElementSize(regionRef)
+  const ratio = aspectRatio(aspect)
+  const box = canvasBox(region, ratio)
 
   // Settings flow into the params object the engine reads every frame.
   useEffect(() => {
@@ -28,8 +33,10 @@ export default function App() {
       p.noiseSeed = s.seed
       p.tileSize = s.tileSize
       p.gap = s.gap
-      p.palette = s.palette
-      p.customColors = s.customColors
+      p.palette = 'custom'
+      p.customColors = s.colors
+      p.content = s.characters === 'custom' ? 'tokens' : 'numbers'
+      p.tokens = s.tokens
     }
     apply(useSettings.getState())
     return useSettings.subscribe(apply)
@@ -82,60 +89,45 @@ export default function App() {
   }
 
   return (
-    <div className="stage">
-      <canvas
-        ref={canvasRef}
-        className="gl"
-        style={{ left: box.left, top: box.top, width: box.width, height: box.height }}
-      />
-      {panel === 'base' ? <BasePanel actions={actions} /> : <LevaPanel actions={actions} />}
-      <PanelSwitch current={panel} />
+    <div className="app" data-panel={panelOpen ? 'open' : 'closed'}>
+      <div ref={regionRef} className="region" data-framed={ratio ? '' : undefined}>
+        <canvas
+          ref={canvasRef}
+          className="gl"
+          style={{ left: box.left, top: box.top, width: box.width, height: box.height }}
+        />
+      </div>
+      <Panel actions={actions} />
     </div>
   )
 }
 
-/** Which panel to show, from the URL hash: #leva, otherwise Base UI. */
-function usePanelKind(): PanelKind {
-  return useSyncExternalStore(
-    (notify) => {
-      window.addEventListener('hashchange', notify)
-      return () => window.removeEventListener('hashchange', notify)
-    },
-    () => (location.hash === '#leva' ? 'leva' : 'base'),
-  )
-}
-
-function PanelSwitch({ current }: { current: PanelKind }) {
-  const choose = (kind: PanelKind) => {
-    location.hash = kind === 'leva' ? 'leva' : 'base-ui'
-  }
-  return (
-    <div className="panel-switch" data-ui role="group" aria-label="Panel style">
-      <span>Panel</span>
-      <button type="button" aria-pressed={current === 'base'} onClick={() => choose('base')}>
-        Base UI
-      </button>
-      <button type="button" aria-pressed={current === 'leva'} onClick={() => choose('leva')}>
-        Leva
-      </button>
-    </div>
-  )
-}
-
-/** The canvas fills the window, or the largest box of the chosen ratio, centred. */
-function useCanvasBox(ratio: number | null) {
-  const size = useSyncExternalStore(
-    (notify) => {
-      window.addEventListener('resize', notify)
-      return () => window.removeEventListener('resize', notify)
-    },
-    () => `${window.innerWidth}x${window.innerHeight}`,
-  )
-  const [vw, vh] = size.split('x').map(Number)
-  if (!ratio) return { left: 0, top: 0, width: vw, height: vh }
-  const width = Math.min(vw, vh * ratio)
+/** Fit fills the region; a fixed ratio is the largest such box inside a margin, centred. */
+function canvasBox(region: { width: number; height: number }, ratio: number | null) {
+  const { width: rw, height: rh } = region
+  if (!ratio) return { left: 0, top: 0, width: rw, height: rh }
+  const aw = Math.max(2, rw - FRAME_MARGIN * 2)
+  const ah = Math.max(2, rh - FRAME_MARGIN * 2)
+  const width = Math.min(aw, ah * ratio)
   const height = width / ratio
-  return { left: (vw - width) / 2, top: (vh - height) / 2, width, height }
+  return { left: (rw - width) / 2, top: (rh - height) / 2, width, height }
+}
+
+function useElementSize(ref: React.RefObject<HTMLElement | null>) {
+  const [size, setSize] = useState({ width: window.innerWidth, height: window.innerHeight })
+  useLayoutEffect(() => {
+    const el = ref.current
+    if (!el) return
+    const measure = () =>
+      setSize((s) =>
+        s.width === el.clientWidth && s.height === el.clientHeight ? s : { width: el.clientWidth, height: el.clientHeight },
+      )
+    const ro = new ResizeObserver(measure)
+    ro.observe(el)
+    measure()
+    return () => ro.disconnect()
+  }, [ref])
+  return size
 }
 
 async function toggleFullscreen() {

@@ -21,8 +21,14 @@ The static site is the `dist` folder. On Vercel, `vercel.json` sets the Vite bui
 
 ## Using it
 
-The picture fills the window. There are no controls.
+The picture fills the region left of the controls panel. **H** or **Hide** collapses the panel to a Controls pill.
 
+- **Auto** keeps it painting on its own; **Seed** and **Shuffle** change its path and the colour field.
+- **Tiles**: size and spacing.
+- **Colours**: click a swatch to edit it (picker, eyedropper, hex), **+** to add one, **Presets** to load a built-in palette.
+- **Characters**: two-digit numbers, or your own boxes of one or two characters.
+- **Canvas**: Fit, 16:9, 9:16, 1:1 or 4:5, and fullscreen.
+- **Export**: Save PNG.
 - **Move** the pointer or drag a finger to paint. Shapes only grow while you move; a still pointer adds nothing.
 - **Click** or tap to send a larger ripple.
 - **F** toggles fullscreen.

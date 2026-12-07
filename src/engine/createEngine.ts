@@ -209,6 +209,8 @@ export function createEngine(canvas: HTMLCanvasElement, params: Params): Engine 
     uMediaBlend: { value: 0 },
     uMediaSize: { value: new Vector2(1, 1) },
     uSlotCount: { value: SLOT_COUNT },
+    uTokens: { value: Array.from({ length: 16 }, () => new Vector2(-1, -1)) },
+    uTokenCount: { value: 0 },
     uCells: { value: null as TextureType | null },
     uCellCount: { value: [2, 2] as [number, number] },
     /** A tile whose quarters are all at least this big draws whole; below, it splits. */
@@ -500,7 +502,16 @@ export function createEngine(canvas: HTMLCanvasElement, params: Params): Engine 
     viewUniforms.uGap.value = Math.max(0, params.gap) * dpr
     viewUniforms.uCutoff.value = params.cutoff
     viewUniforms.uContent.value =
-      params.content === 'numbers' ? 1 : params.content === 'letters' ? 2 : params.content === 'symbols' ? 3 : 0
+      params.content === 'numbers'
+        ? 1
+        : params.content === 'letters'
+          ? 2
+          : params.content === 'symbols'
+            ? 3
+            : params.content === 'tokens'
+              ? 4
+              : 0
+    syncTokens()
     viewUniforms.uGlyphFrac.value = 0.72
     viewUniforms.uGlyphPx.value = 16 * dpr
     viewUniforms.uScaleWithTile.value = 1
@@ -520,6 +531,23 @@ export function createEngine(canvas: HTMLCanvasElement, params: Params): Engine 
     if (mediaVideo && mediaTex) {
       viewUniforms.uMediaSize.value.set(mediaVideo.videoWidth || 1, mediaVideo.videoHeight || 1)
     }
+  }
+
+  let tokenKey = ''
+  /** Custom tile text into atlas slots, only when the list changes. */
+  function syncTokens() {
+    const tokens = params.tokens.filter((t) => Array.from(t).length > 0).slice(0, 16)
+    const key = tokens.join('\u0000')
+    if (key === tokenKey) return
+    tokenKey = key
+    const slots = atlas.slotsFor(tokens)
+    const out = viewUniforms.uTokens.value
+    for (let i = 0; i < 16; i++) {
+      const s = slots[i]
+      out[i].set(s?.[0] ?? -1, s?.[1] ?? -1)
+    }
+    viewUniforms.uTokenCount.value = tokens.length
+    viewUniforms.uSlotCount.value = atlas.slotCount
   }
 
   function stepFluid(dt: number, u0: number, v0: number, u1: number, v1: number) {

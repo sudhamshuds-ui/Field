@@ -1,25 +1,32 @@
 import { create } from 'zustand'
-import { createDefaultParams, type PaletteId } from './params.ts'
+import { createDefaultParams, PALETTES, PALETTE_IDS, type PaletteId } from './params.ts'
+import { colorToHex, colorToRgb } from './lib/color.ts'
 
 export type Aspect = 'free' | '16:9' | '9:16' | '1:1' | '4:5'
 export const ASPECTS: Aspect[] = ['free', '16:9', '9:16', '1:1', '4:5']
 
-/** Width over height for a fixed aspect, or null for "fit the window". */
+/** Width over height for a fixed aspect, or null for "fit the region". */
 export function aspectRatio(aspect: Aspect): number | null {
   if (aspect === 'free') return null
   const [w, h] = aspect.split(':').map(Number)
   return w / h
 }
 
-export type PanelKind = 'base' | 'leva'
+export type Characters = 'numbers' | 'custom'
+
+export const MAX_COLORS = 12
+export const MAX_TOKENS = 16
 
 export type Settings = {
   auto: boolean
   seed: number
   tileSize: number
   gap: number
-  palette: PaletteId | 'custom'
-  customColors: string[]
+  /** The colour stops the field is painted with (2 to MAX_COLORS). */
+  colors: string[]
+  characters: Characters
+  /** Custom tile text: each entry is one or two characters. */
+  tokens: string[]
   aspect: Aspect
 }
 
@@ -32,6 +39,24 @@ type Store = Settings & {
   reset: () => void
 }
 
+/** A built-in palette as `count` evenly spaced stops. */
+export function presetColors(id: PaletteId, count = 8): string[] {
+  const src = PALETTES[id]
+  return Array.from({ length: count }, (_, i) => {
+    const x = (i / (count - 1)) * (src.length - 1)
+    const k = Math.min(src.length - 2, Math.floor(x))
+    const f = x - k
+    const a = colorToRgb(src[k])
+    const b = colorToRgb(src[k + 1])
+    return colorToHex({ r: a[0] + (b[0] - a[0]) * f, g: a[1] + (b[1] - a[1]) * f, b: a[2] + (b[2] - a[2]) * f })
+  })
+}
+
+export const PRESETS: { id: PaletteId; name: string }[] = PALETTE_IDS.map((id) => ({
+  id,
+  name: id[0].toUpperCase() + id.slice(1),
+}))
+
 function defaults(): Settings {
   const p = createDefaultParams()
   return {
@@ -39,8 +64,9 @@ function defaults(): Settings {
     seed: p.noiseSeed,
     tileSize: p.tileSize,
     gap: p.gap,
-    palette: p.palette,
-    customColors: p.customColors,
+    colors: presetColors('reference'),
+    characters: 'numbers',
+    tokens: p.tokens,
     aspect: 'free',
   }
 }
@@ -58,10 +84,17 @@ export function randomSeed(): number {
   return Math.floor(Math.random() * 1000)
 }
 
-export const HEX = /^#?([0-9a-f]{6})$/i
+const HEX = /^#?([0-9a-f]{6}|[0-9a-f]{3})$/i
 
-/** "#AbC123" or "abc123" to "#abc123"; null if it is not a 6-digit hex colour. */
+/** "#AbC123", "abc123" or "#abc" to "#aabbcc"; null if it is not a hex colour. */
 export function normalizeHex(input: string): string | null {
   const m = HEX.exec(input.trim())
-  return m ? `#${m[1].toLowerCase()}` : null
+  if (!m) return null
+  const h = m[1].length === 3 ? [...m[1]].map((c) => c + c).join('') : m[1]
+  return `#${h.toLowerCase()}`
+}
+
+/** Keep at most two characters (emoji count as one). */
+export function clipToken(text: string): string {
+  return Array.from(text.replace(/\s+/g, '')).slice(0, 2).join('')
 }
