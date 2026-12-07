@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
+import { useRef, useState } from 'react'
 import { Slider } from '@base-ui/react/slider'
 import { Switch } from '@base-ui/react/switch'
 import { NumberField } from '@base-ui/react/number-field'
@@ -6,7 +6,6 @@ import { ToggleGroup } from '@base-ui/react/toggle-group'
 import { Toggle } from '@base-ui/react/toggle'
 import { Popover } from '@base-ui/react/popover'
 import { Menu } from '@base-ui/react/menu'
-import { Drawer } from '@base-ui/react/drawer'
 import {
   ASPECTS,
   MAX_COLORS,
@@ -47,9 +46,7 @@ const SECTIONS: SectionDef[] = [
 /** The side panel on larger screens, the tab bar and sheets on phones. */
 export function Panel({ actions }: { actions: Actions }) {
   const narrow = useNarrow()
-  const phoneMenu = usePhoneMenu()
-  if (!narrow) return <SidePanel actions={actions} />
-  return phoneMenu ? <PhoneMenu actions={actions} /> : <PhoneControls actions={actions} />
+  return narrow ? <PhoneMenu actions={actions} /> : <SidePanel actions={actions} />
 }
 
 function SidePanel({ actions }: { actions: Actions }) {
@@ -108,118 +105,7 @@ function SidePanel({ actions }: { actions: Actions }) {
 }
 
 /**
- * Phones: a tab bar along the bottom, one short sheet per group. Tap a tab to open its
- * sheet, tap it again (or swipe the sheet down) to close. The sheet is non-modal, so
- * the canvas above stays live and paintable while it is open.
- */
-function PhoneControls({ actions }: { actions: Actions }) {
-  const [tab, setTab] = useState<SectionId | null>(null)
-  const bar = useRef<HTMLElement>(null)
-  const setTabBarH = useSettings((s) => s.setTabBarH)
-  const reset = useSettings((s) => s.reset)
-
-  useLayoutEffect(() => {
-    const el = bar.current
-    if (!el) return
-    // The bar floats, so what matters is how much of the screen bottom it claims: from
-    // its top edge down. Sheets sit just above that.
-    const measure = () => {
-      const claimed = window.innerHeight - el.getBoundingClientRect().top
-      setTabBarH(claimed)
-      document.documentElement.style.setProperty('--tabbar-h', `${claimed}px`)
-    }
-    const ro = new ResizeObserver(measure)
-    ro.observe(el)
-    window.addEventListener('resize', measure)
-    measure()
-    return () => {
-      ro.disconnect()
-      window.removeEventListener('resize', measure)
-      setTabBarH(0)
-    }
-  }, [setTabBarH])
-
-  const section = SECTIONS.find((x) => x.id === tab)
-
-  return (
-    <>
-      <Drawer.Root
-        open={tab !== null}
-        onOpenChange={(open) => {
-          if (!open) setTab(null)
-        }}
-        modal={false}
-        disablePointerDismissal
-      >
-        <Drawer.Portal>
-          <Drawer.Viewport className="m-viewport">
-            <Drawer.Popup className="m-sheet" data-ui>
-              <span className="m-handle" aria-hidden="true" />
-              {section && (
-                <>
-                  <div className="m-head">
-                    <Drawer.Title className="m-title">{section.title}</Drawer.Title>
-                    {section.extra?.()}
-                  </div>
-                  <section.Body actions={actions} />
-                  {section.id === 'export' && (
-                    <button type="button" className="p-ghost m-reset" onClick={reset}>
-                      Reset to defaults
-                    </button>
-                  )}
-                </>
-              )}
-            </Drawer.Popup>
-          </Drawer.Viewport>
-        </Drawer.Portal>
-      </Drawer.Root>
-
-      {/* Floating, Instagram style: icons only, a soft pill behind the open tab. */}
-      <nav
-        ref={bar}
-        className="m-tabbar"
-        data-ui
-        aria-label="Controls"
-        style={
-          {
-            '--n': SECTIONS.length,
-            '--i': Math.max(0, SECTIONS.findIndex((x) => x.id === tab)),
-          } as React.CSSProperties
-        }
-        data-open={tab !== null || undefined}
-      >
-        <span className="m-tab-pill" aria-hidden="true" />
-        {SECTIONS.map(({ id, title, Icon }) => (
-          <button
-            key={id}
-            type="button"
-            className="m-tab"
-            aria-label={title}
-            title={title}
-            aria-pressed={tab === id}
-            onClick={() => setTab((cur) => (cur === id ? null : id))}
-          >
-            <Icon />
-          </button>
-        ))}
-      </nav>
-    </>
-  )
-}
-
-/** Phone layout to compare: #menu in the URL shows the corner menu, otherwise the tab bar. */
-function usePhoneMenu(): boolean {
-  return useSyncExternalStore(
-    (notify) => {
-      window.addEventListener('hashchange', notify)
-      return () => window.removeEventListener('hashchange', notify)
-    },
-    () => location.hash === '#menu',
-  )
-}
-
-/**
- * Phones, version B: one round button in the top-right corner. It expands into a menu of
+ * Phones: one round button in the top-right corner. It expands into a menu of
  * the six groups (scaling out of the button, Emil's origin-aware popover), and a group's
  * controls slide in with a back arrow. Tapping the canvas closes it.
  */

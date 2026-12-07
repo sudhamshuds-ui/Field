@@ -24,7 +24,6 @@ export default function App() {
   const panelOpen = useSettings((s) => s.panelOpen)
   const panelInstant = useSettings((s) => s.panelInstant)
   const viewport = useViewport()
-  const tabBarH = useSettings((s) => s.tabBarH)
 
   // Settings flow into the params object the engine reads every frame.
   useEffect(() => {
@@ -68,7 +67,7 @@ export default function App() {
     const engine = engineRef.current
     if (!engine) return
     const ratio = aspectRatio(aspect)
-    const rect = frameRect(viewport, panelOpen, tabBarH, ratio)
+    const rect = frameRect(viewport, panelOpen, ratio)
     let motion: FrameMotion | undefined
     const was = prev.current
     // Both use the Field easing (src/lib/easing.ts): a surge, then a long glide.
@@ -80,7 +79,7 @@ export default function App() {
     }
     prev.current = { aspect, panelOpen, first: false }
     engine.setFrame(rect, ratio != null, motion)
-  }, [aspect, panelOpen, panelInstant, viewport, tabBarH])
+  }, [aspect, panelOpen, panelInstant, viewport])
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -125,11 +124,10 @@ type Viewport = { width: number; height: number; narrow: boolean }
 const PANEL_W = 282
 
 /** The region left of the panel (or above the sheet), then Fit or a centred ratio box. */
-function frameRect(vp: Viewport, panelOpen: boolean, tabBarH: number, ratio: number | null): FrameRect {
-  // Phones: Fit fills the whole screen and the floating bar sits over it, like
-  // Instagram's feed under its bar. A fixed ratio sits above the bar, so its edges show.
+function frameRect(vp: Viewport, panelOpen: boolean, ratio: number | null): FrameRect {
+  // Phones: the frame has the whole screen; the corner menu floats over it.
   const rw = vp.narrow || !panelOpen ? vp.width : vp.width - PANEL_W
-  const rh = vp.narrow && ratio ? vp.height - tabBarH : vp.height
+  const rh = vp.height
   if (!ratio) return { left: 0, top: 0, width: rw, height: rh }
   const aw = Math.max(2, rw - FRAME_MARGIN * 2)
   const ah = Math.max(2, rh - FRAME_MARGIN * 2)

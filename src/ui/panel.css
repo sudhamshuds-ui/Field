@@ -838,248 +838,94 @@
   padding-top: 6px;
 }
 
-/* ---- Phones: tab bar and one sheet per group ------------------------------------
-   Rendered instead of the side panel on narrow or short screens (src/ui/Panel.tsx).
-   Touch targets are at least 44 px, the bar pads for the home indicator, and the
-   sheet is Base UI's Drawer: swipe down to dismiss, tap the tab again to close. */
-
-.m-tabbar {
-  --m-gap: 12px;
-  position: fixed;
-  z-index: 3;
-  left: max(16px, env(safe-area-inset-left));
-  right: max(16px, env(safe-area-inset-right));
-  bottom: max(10px, env(safe-area-inset-bottom));
-  display: grid;
-  grid-template-columns: repeat(var(--n, 6), minmax(0, 1fr));
-  height: 62px;
-  padding: 6px;
-  border: 1px solid rgba(255, 255, 255, 0.1);
-  border-radius: 999px;
-  /* A floating material, like Instagram's bar: the picture shows through, blurred. */
-  background: rgba(22, 22, 28, 0.72);
-  backdrop-filter: blur(24px) saturate(160%);
-  -webkit-backdrop-filter: blur(24px) saturate(160%);
-  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
-  color: var(--ink-2);
-  user-select: none;
-}
-
-/* The soft pill behind the open tab; it slides between tabs. */
-.m-tab-pill {
-  position: absolute;
-  top: 6px;
-  bottom: 6px;
-  left: 6px;
-  width: calc((100% - 12px) / var(--n, 6));
-  border-radius: 999px;
-  background: rgba(255, 255, 255, 0.12);
-  transform: translateX(calc(var(--i, 0) * 100%));
-  opacity: 0;
-  transition:
-    transform 220ms var(--ease-out),
-    opacity 160ms ease;
-  pointer-events: none;
-}
-
-.m-tabbar[data-open] .m-tab-pill {
-  opacity: 1;
-}
-
-.m-tab {
-  position: relative;
-  display: grid;
-  place-items: center;
-  min-height: 48px;
-  padding: 0;
-  border: 0;
-  border-radius: 999px;
-  background: transparent;
-  color: inherit;
-  cursor: pointer;
-  touch-action: manipulation;
-  -webkit-tap-highlight-color: transparent;
-  transition:
-    transform 160ms var(--ease-out),
-    color 150ms ease;
-}
-
-.m-tab:active {
-  transform: scale(0.92);
-}
-
-.m-tab[aria-pressed='true'] {
-  color: var(--ink);
-}
-
-/* The sheet floats just above the bar; the area above it stays live. */
-.m-viewport {
-  position: fixed;
-  z-index: 2;
-  top: 0;
-  left: max(12px, env(safe-area-inset-left));
-  right: max(12px, env(safe-area-inset-right));
-  bottom: calc(var(--tabbar-h, 80px) + 8px);
-  display: flex;
-  align-items: flex-end;
-  pointer-events: none;
-}
-
-.m-sheet {
-  box-sizing: border-box;
-  width: 100%;
-  max-height: 62dvh;
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  padding: 8px 18px 18px;
-  /* The same floating material as the bar, a touch denser for legibility. */
-  background: rgba(18, 18, 24, 0.86);
-  backdrop-filter: blur(24px) saturate(160%);
-  -webkit-backdrop-filter: blur(24px) saturate(160%);
-  border: 1px solid rgba(255, 255, 255, 0.1);
-  border-radius: 24px;
-  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.5);
-  color: var(--ink);
-  font: 14px/1.35 system-ui, -apple-system, 'Segoe UI', sans-serif;
-  -webkit-font-smoothing: antialiased;
-  pointer-events: auto;
-  outline: 0;
-  transform: translateY(var(--drawer-swipe-movement-y, 0px));
-  transform-origin: 50% 100%;
-  /* A small floating sheet, not an edge-attached one: Emil's ~200 ms floating-drawer
-     timing, rising from the bar. */
-  transition:
-    transform 220ms cubic-bezier(0.165, 0.84, 0.44, 1),
-    opacity 220ms cubic-bezier(0.165, 0.84, 0.44, 1);
-}
-
-.m-sheet[data-starting-style],
-.m-sheet[data-ending-style] {
-  transform: translateY(24px) scale(0.97);
-  opacity: 0;
-}
-
-/* No transition while the finger is down, or the sheet trails it. */
-.m-sheet[data-swiping] {
-  transition-duration: 0ms;
-  user-select: none;
-}
-
-/* A fling closes faster than a slow release. */
-.m-sheet[data-ending-style] {
-  transition-duration: calc(var(--drawer-swipe-strength, 1) * 200ms);
-}
-
-.m-handle {
-  display: block;
-  width: 36px;
-  height: 4px;
-  margin: 0 auto 10px;
-  border-radius: 999px;
-  background: var(--fill-2);
-}
-
-.m-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  min-height: 32px;
-  margin-bottom: 8px;
-}
-
-.m-title {
-  margin: 0;
-  font-size: 15px;
-  font-weight: 600;
-}
-
 .m-reset {
   display: block;
   margin: 12px auto 0;
   font-size: 14px;
 }
 
-/* Bigger controls in the sheet: at least 44 px to touch. */
-:is(.m-sheet, .mm-body) .p-row {
+/* Bigger controls in the phone menu: at least 44 px to touch. */
+.mm-body .p-row {
   min-height: 48px;
 }
 
-:is(.m-sheet, .mm-body) .p-btn {
+.mm-body .p-btn {
   height: 44px;
   padding: 0 16px;
   border-radius: 10px;
 }
 
-:is(.m-sheet, .mm-body) .p-switch {
+.mm-body .p-switch {
   width: 46px;
   height: 28px;
 }
 
-:is(.m-sheet, .mm-body) .p-switch-thumb {
+.mm-body .p-switch-thumb {
   width: 24px;
   height: 24px;
 }
 
-:is(.m-sheet, .mm-body) .p-switch-thumb[data-checked] {
+.mm-body .p-switch-thumb[data-checked] {
   transform: translateX(18px);
 }
 
-:is(.m-sheet, .mm-body) .p-num-group {
+.mm-body .p-num-group {
   height: 44px;
   border-radius: 10px;
 }
 
-:is(.m-sheet, .mm-body) .p-num-btn {
+.mm-body .p-num-btn {
   width: 40px;
   height: 44px;
   font-size: 18px;
 }
 
-:is(.m-sheet, .mm-body) .p-num-input {
+.mm-body .p-num-input {
   width: 48px;
   height: 44px;
 }
 
-:is(.m-sheet, .mm-body) .p-slider-control {
+.mm-body .p-slider-control {
   height: 40px;
 }
 
-:is(.m-sheet, .mm-body) .p-slider-thumb {
+.mm-body .p-slider-thumb {
   width: 24px;
   height: 24px;
 }
 
-:is(.m-sheet, .mm-body) .p-seg-item {
+.mm-body .p-seg-item {
   height: 40px;
   font-size: 13px;
 }
 
-:is(.m-sheet, .mm-body) .p-seg-thumb {
+.mm-body .p-seg-thumb {
   border-radius: 7px;
 }
 
-:is(.m-sheet, .mm-body) .sw-row,
-:is(.m-sheet, .mm-body) .tk {
+.mm-body .sw-row,
+.mm-body .tk {
   gap: 10px;
 }
 
-:is(.m-sheet, .mm-body) .sw-item {
+.mm-body .sw-item {
   width: 44px;
   height: 44px;
   border-radius: 10px;
 }
 
-:is(.m-sheet, .mm-body) .tk-item {
+.mm-body .tk-item {
   width: 56px;
   height: 44px;
   border-radius: 10px;
 }
 
-:is(.m-sheet, .mm-body) .p-wide {
+.mm-body .p-wide {
   height: 48px;
 }
 
-/* ---- Phones, version B (#menu): a corner button that expands into a menu ----------- */
+/* ---- Phones: a corner button that expands into a menu --------------------------------
+   Rendered instead of the side panel on narrow or short screens (src/ui/Panel.tsx). */
 
 .mm-button {
   position: fixed;
@@ -1306,17 +1152,6 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .m-sheet {
-    transition: opacity 200ms ease;
-  }
-  .m-sheet[data-starting-style],
-  .m-sheet[data-ending-style] {
-    transform: none;
-    opacity: 0;
-  }
-  .m-tab-pill {
-    transition: opacity 160ms ease;
-  }
   .mm-popup[data-starting-style],
   .mm-popup[data-ending-style] {
     transform: none;
@@ -1351,9 +1186,7 @@
 
 @media (prefers-reduced-transparency: reduce) {
   .mm-button,
-  .mm-popup,
-  .m-tabbar,
-  .m-sheet {
+  .mm-popup {
     background: #15151c;
     backdrop-filter: none;
     -webkit-backdrop-filter: none;

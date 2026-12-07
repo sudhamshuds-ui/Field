@@ -36,9 +36,6 @@ export type Settings = {
 
 type Store = Settings & {
   panelOpen: boolean
-  /** Height of the phone tab bar in CSS px (0 on larger screens); the frame sits above it. */
-  tabBarH: number
-  setTabBarH: (h: number) => void
   /** True when the last open/close came from the keyboard (shown without animation). */
   panelInstant: boolean
   set: (patch: Partial<Settings>) => void
@@ -86,8 +83,6 @@ function defaults(): Settings {
 export const useSettings = create<Store>((set) => ({
   ...defaults(),
   panelOpen: true,
-  tabBarH: 0,
-  setTabBarH: (h) => set((s) => (s.tabBarH === h ? s : { tabBarH: h })),
   panelInstant: false,
   set: (patch) => set(patch),
   togglePanel: (fromKeyboard) => set((s) => ({ panelOpen: !s.panelOpen, panelInstant: fromKeyboard })),
@@ -118,5 +113,5 @@ export function clipToken(text: string): string {
   return Array.from(text.replace(/\s+/g, '')).slice(0, 2).join('')
 }
 
-/** Phones and short landscape screens get the tab bar instead of the side panel. */
+/** Phones and short landscape screens get the corner menu instead of the side panel. */
 export const NARROW_QUERY = '(max-width: 700px), (max-height: 500px)'
