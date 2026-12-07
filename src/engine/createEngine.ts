@@ -78,6 +78,40 @@ export function cubicBezier([x1, y1, x2, y2]: [number, number, number, number]) 
   }
 }
 
+/** How far into a move the Field easing reaches full speed (fraction of its time). */
+const RUN_UP = 0.18
+
+/** Slope of an easing at x (progress per unit time). */
+function slope(ease: (x: number) => number, x: number) {
+  const h = 1e-4
+  return (ease(Math.min(1, x + h)) - ease(Math.max(0, x - h))) / (Math.min(1, x + h) - Math.max(0, x - h))
+}
+
+/** The easing from phase s onward, rescaled to run 0..1. */
+function fromPhase(ease: (x: number) => number, s: number): (x: number) => number {
+  const p0 = ease(s)
+  return (x) => (ease(s + (1 - s) * x) - p0) / (1 - p0)
+}
+
+/**
+ * The phase s in the curve's run-up at which a new move of `distance` over `duration`
+ * (the full-curve duration) starts at `speed` (distance per ms): it carries on at the
+ * speed the frame already has, with no stall and no surge.
+ */
+function matchPhase(ease: (x: number) => number, speed: number, distance: number, duration: number) {
+  const startSpeed = (s: number) => (distance * slope(ease, s)) / ((1 - ease(s)) * duration)
+  if (distance <= 1e-6 || speed <= startSpeed(0)) return 0
+  if (speed >= startSpeed(RUN_UP)) return RUN_UP
+  let lo = 0
+  let hi = RUN_UP
+  for (let i = 0; i < 30; i++) {
+    const mid = (lo + hi) / 2
+    if (startSpeed(mid) < speed) lo = mid
+    else hi = mid
+  }
+  return (lo + hi) / 2
+}
+
 export function exportSize(preset: Params['exportPreset'], canvas: HTMLCanvasElement): { w: number; h: number } {
   if (preset === '1920x1080') return { w: 1920, h: 1080 }
   if (preset === '1080x1920') return { w: 1080, h: 1920 }
@@ -949,9 +983,11 @@ export function createEngine(canvas: HTMLCanvasElement, params: Params): Engine 
       autoClicks += 1
       autoNextClick = autoReal + 3 + seeded(20 + autoClicks) * 5
     }
-    // The path runs inside the frame.
-    const fx = frameVec.x + u * (frameVec.z - frameVec.x)
-    const fy = frameVec.y + v * (frameVec.w - frameVec.y)
+    // The path runs inside the frame it is heading to, so a frame transition does not
+    // drag the virtual pointer along (that read as a fast stroke and fired ripples).
+    const [tx0, ty0, tx1, ty1] = frame.to
+    const fx = tx0 + u * (tx1 - tx0)
+    const fy = ty0 + v * (ty1 - ty0)
     feedPointer(fx * canvas.width, fy * canvas.height, now, click, 0)
   }
 
@@ -1224,12 +1260,22 @@ export function createEngine(canvas: HTMLCanvasElement, params: Params): Engine 
         applyFrame(to)
         return
       }
-      // Retarget from wherever the frame is right now, so interrupting is smooth.
+      // Retarget from wherever the frame is right now. If it is already moving, start the
+      // new move at the speed it has: restarting from the curve's gentle run-up made
+      // rapid ratio changes stall, then surge.
+      const now = performance.now()
+      const dist = (a: number[], b: number[]) => Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2], a[3] - b[3])
+      let s = 0
+      if (frame.ease) {
+        const k = Math.min(1, Math.max(0, (now - frame.t0) / Math.max(1, frame.duration)))
+        const speed = (dist(frame.to, frame.from) * slope(frame.ease, k)) / Math.max(1, frame.duration)
+        s = matchPhase(motion.ease, speed, dist(to, frame.cur), motion.duration)
+      }
       frame.from = frame.cur.slice() as typeof frame.cur
       frame.to = to
-      frame.t0 = performance.now()
-      frame.duration = motion.duration
-      frame.ease = motion.ease
+      frame.t0 = now
+      frame.duration = motion.duration * (1 - s)
+      frame.ease = s > 0 ? fromPhase(motion.ease, s) : motion.ease
     },
     snapshotFrame() {
       paused = true

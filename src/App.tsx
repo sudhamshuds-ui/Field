@@ -70,10 +70,10 @@ export default function App() {
     const was = prev.current
     // Both use the Field easing (src/lib/easing.ts): a surge, then a long glide.
     if (!was.first && was.aspect !== aspect) {
-      motion = { duration: 520, ease: fieldEase }
+      motion = { duration: 400, ease: fieldEase }
     } else if (!was.first && was.panelOpen !== panelOpen && !panelInstant) {
       // In step with the panel's slide: same curve, same timing (panel.css).
-      motion = { duration: panelOpen ? 340 : 280, ease: fieldEase }
+      motion = { duration: panelOpen ? 280 : 240, ease: fieldEase }
     }
     prev.current = { aspect, panelOpen, first: false }
     engine.setFrame(rect, ratio != null, motion)
