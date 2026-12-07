@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState } from 'react'
+import { useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { Slider } from '@base-ui/react/slider'
 import { Switch } from '@base-ui/react/switch'
 import { NumberField } from '@base-ui/react/number-field'
@@ -47,7 +47,9 @@ const SECTIONS: SectionDef[] = [
 /** The side panel on larger screens, the tab bar and sheets on phones. */
 export function Panel({ actions }: { actions: Actions }) {
   const narrow = useNarrow()
-  return narrow ? <PhoneControls actions={actions} /> : <SidePanel actions={actions} />
+  const phoneMenu = usePhoneMenu()
+  if (!narrow) return <SidePanel actions={actions} />
+  return phoneMenu ? <PhoneMenu actions={actions} /> : <PhoneControls actions={actions} />
 }
 
 function SidePanel({ actions }: { actions: Actions }) {
@@ -205,6 +207,86 @@ function PhoneControls({ actions }: { actions: Actions }) {
   )
 }
 
+/** Phone layout to compare: #menu in the URL shows the corner menu, otherwise the tab bar. */
+function usePhoneMenu(): boolean {
+  return useSyncExternalStore(
+    (notify) => {
+      window.addEventListener('hashchange', notify)
+      return () => window.removeEventListener('hashchange', notify)
+    },
+    () => location.hash === '#menu',
+  )
+}
+
+/**
+ * Phones, version B: one round button in the top-right corner. It expands into a menu of
+ * the six groups (scaling out of the button, Emil's origin-aware popover), and a group's
+ * controls slide in with a back arrow. Tapping the canvas closes it.
+ */
+function PhoneMenu({ actions }: { actions: Actions }) {
+  const [open, setOpen] = useState(false)
+  const [section, setSection] = useState<SectionId | null>(null)
+  const reset = useSettings((s) => s.reset)
+  const current = SECTIONS.find((x) => x.id === section)
+
+  return (
+    <Popover.Root
+      open={open}
+      onOpenChange={(o) => {
+        setOpen(o)
+        if (!o) setSection(null)
+      }}
+    >
+      <Popover.Trigger className="mm-button" data-ui aria-label={open ? 'Close controls' : 'Controls'}>
+        <span className="mm-glyph" data-open={open || undefined}>
+          <SlidersIcon />
+          <CloseIcon />
+        </span>
+      </Popover.Trigger>
+      <Popover.Portal>
+        <Popover.Positioner className="pop-layer" side="bottom" align="end" sideOffset={10} collisionPadding={12}>
+          <Popover.Popup className="mm-popup" data-ui>
+            {current ? (
+              <div className="mm-page" key={current.id} data-dir="in">
+                <div className="mm-head">
+                  <button type="button" className="mm-back" onClick={() => setSection(null)} aria-label="Back">
+                    <ChevronLeftIcon />
+                  </button>
+                  <Popover.Title className="mm-title">{current.title}</Popover.Title>
+                  <span className="mm-extra">{current.extra?.()}</span>
+                </div>
+                <div className="mm-body">
+                  <current.Body actions={actions} />
+                  {current.id === 'export' && (
+                    <button type="button" className="p-ghost m-reset" onClick={reset}>
+                      Reset to defaults
+                    </button>
+                  )}
+                </div>
+              </div>
+            ) : (
+              <div className="mm-page" key="list" data-dir="out">
+                <Popover.Title className="mm-list-title">Field</Popover.Title>
+                <ul className="mm-list">
+                  {SECTIONS.map(({ id, title, Icon }) => (
+                    <li key={id}>
+                      <button type="button" className="mm-row" onClick={() => setSection(id)}>
+                        <Icon />
+                        <span>{title}</span>
+                        <ChevronRightIcon />
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+          </Popover.Popup>
+        </Popover.Positioner>
+      </Popover.Portal>
+    </Popover.Root>
+  )
+}
+
 function MotionBody() {
   const s = useSettings()
   return (
@@ -347,6 +429,34 @@ function CanvasIcon() {
     <Svg>
       <path d="M6.13 1L6 16a2 2 0 002 2h15" />
       <path d="M1 6.13L16 6a2 2 0 012 2v15" />
+    </Svg>
+  )
+}
+function SlidersIcon() {
+  return (
+    <Svg>
+      <path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6" />
+    </Svg>
+  )
+}
+function CloseIcon() {
+  return (
+    <Svg>
+      <path d="M18 6L6 18M6 6l12 12" />
+    </Svg>
+  )
+}
+function ChevronLeftIcon() {
+  return (
+    <Svg>
+      <path d="M15 18l-6-6 6-6" />
+    </Svg>
+  )
+}
+function ChevronRightIcon() {
+  return (
+    <Svg>
+      <path d="M9 18l6-6-6-6" />
     </Svg>
   )
 }
