@@ -1,21 +1,24 @@
-/* Layout and controls. The panel is a solid, full-height column on the right (no
-   glass); the canvas lives in the region to its left, so no tiles sit under it.
-   Motion follows Emil's rules: press feedback on every control, the panel slides in
-   and out along the same path when clicked, keyboard toggles (H) are instant. */
+/* Layout and controls. The panel is a slim, solid, full-height column on the right (no
+   glass); the canvas lives in the region to its left, so no tiles sit under it. Sizes
+   follow the Figma frame: a 282 px panel, 12 px type, 28 px controls.
+   Motion follows Emil's rules: press feedback on every control, popups scale from their
+   trigger, keyboard toggles (H) are instant. */
 
 :root {
   --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
   --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
-  --panel-w: 348px;
+  --panel-w: 282px;
   --panel-bg: #0e0e12;
+  --pop-bg: #232329;
   --surround: #16161b;
   --ink: rgba(255, 255, 255, 0.92);
-  --ink-2: rgba(255, 255, 255, 0.56);
+  --ink-2: rgba(255, 255, 255, 0.55);
   --ink-3: rgba(255, 255, 255, 0.34);
   --fill: rgba(255, 255, 255, 0.07);
   --fill-2: rgba(255, 255, 255, 0.13);
   --line: rgba(255, 255, 255, 0.08);
   --accent: #7a5cff;
+  --checker: repeating-conic-gradient(#8a8a8a 0 25%, #c8c8c8 0 50%) 50% / 8px 8px;
 }
 
 .app {
@@ -55,7 +58,7 @@
 .panel,
 .reopen,
 .pop {
-  font: 13px/1.35 system-ui, -apple-system, 'Segoe UI', sans-serif;
+  font: 12px/1.35 system-ui, -apple-system, 'Segoe UI', sans-serif;
   color: var(--ink);
   -webkit-font-smoothing: antialiased;
 }
@@ -68,7 +71,7 @@
   width: var(--panel-w);
   overflow: auto;
   overscroll-behavior: contain;
-  padding: 0 18px 12px;
+  padding: 0 16px 10px;
   background: var(--panel-bg);
   border-left: 1px solid var(--line);
   touch-action: pan-y;
@@ -91,9 +94,9 @@
 .reopen {
   position: absolute;
   z-index: 2;
-  top: 12px;
-  right: 12px;
-  padding: 7px 12px;
+  top: 10px;
+  right: 10px;
+  padding: 6px 11px;
   border: 1px solid var(--line);
   border-radius: 999px;
   background: var(--panel-bg);
@@ -116,28 +119,27 @@
   z-index: 1;
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  height: 48px;
-  margin: 0 -18px;
-  padding: 0 12px 0 18px;
+  height: 44px;
+  margin: 0 -16px;
+  padding: 0 16px;
   background: var(--panel-bg);
   border-bottom: 1px solid var(--line);
 }
 
 .p-title {
   font-weight: 600;
-  font-size: 14px;
+  font-size: 13px;
   letter-spacing: -0.01em;
 }
 
 .p-section {
-  padding: 14px 0 16px;
+  padding: 12px 0 14px;
   border-bottom: 1px solid var(--line);
 }
 
 .p-section h2 {
-  margin: 0 0 10px;
-  font-size: 12px;
+  margin: 0 0 8px;
+  font-size: 11px;
   font-weight: 600;
   color: var(--ink-2);
 }
@@ -146,17 +148,17 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
-  min-height: 34px;
+  gap: 8px;
+  min-height: 30px;
 }
 
 .p-row-tight {
-  min-height: 22px;
+  min-height: 20px;
 }
 
 .p-row-head {
   min-height: 0;
-  margin-bottom: 10px;
+  margin-bottom: 8px;
 }
 
 .p-row-head h2 {
@@ -179,17 +181,8 @@
 
 .p-inline {
   display: flex;
-  gap: 6px;
+  gap: 4px;
   align-items: center;
-}
-
-kbd {
-  margin-left: 4px;
-  padding: 0 4px;
-  border-radius: 4px;
-  background: var(--fill);
-  color: var(--ink-2);
-  font: 11px/16px ui-monospace, monospace;
 }
 
 /* Buttons: instant press feedback. */
@@ -201,15 +194,16 @@ kbd {
 .tk-add,
 .cp-close,
 .cp-icon,
+.cp-format,
 .p-menu-item {
   -webkit-tap-highlight-color: transparent;
 }
 
 .p-btn {
-  height: 32px;
-  padding: 0 12px;
+  height: 28px;
+  padding: 0 10px;
   border: 0;
-  border-radius: 8px;
+  border-radius: 7px;
   background: var(--fill);
   color: var(--ink);
   font: inherit;
@@ -222,7 +216,7 @@ kbd {
 .p-wide {
   display: block;
   width: 100%;
-  margin-top: 10px;
+  margin-top: 8px;
 }
 
 .p-primary {
@@ -232,7 +226,7 @@ kbd {
 }
 
 .p-ghost {
-  padding: 4px 6px;
+  padding: 3px 5px;
   border: 0;
   border-radius: 6px;
   background: transparent;
@@ -241,8 +235,7 @@ kbd {
   cursor: pointer;
   transition:
     transform 160ms var(--ease-out),
-    color 150ms ease,
-    background-color 150ms ease;
+    color 150ms ease;
 }
 
 .p-btn:active,
@@ -253,12 +246,14 @@ kbd {
 .tk-add:active,
 .cp-close:active,
 .cp-icon:active,
+.cp-format:active,
 .reopen:active {
   transform: scale(0.97);
 }
 
 @media (hover: hover) and (pointer: fine) {
-  .p-btn:hover {
+  .p-btn:hover,
+  .cp-format:hover {
     background: var(--fill-2);
   }
   .p-primary:hover {
@@ -279,8 +274,8 @@ kbd {
 /* Switch */
 .p-switch {
   position: relative;
-  width: 36px;
-  height: 22px;
+  width: 32px;
+  height: 18px;
   padding: 0;
   border: 0;
   border-radius: 999px;
@@ -297,8 +292,8 @@ kbd {
   position: absolute;
   top: 2px;
   left: 2px;
-  width: 18px;
-  height: 18px;
+  width: 14px;
+  height: 14px;
   border-radius: 50%;
   background: #fff;
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
@@ -313,27 +308,27 @@ kbd {
 .p-num-group {
   display: flex;
   align-items: center;
-  height: 32px;
-  border-radius: 8px;
+  height: 28px;
+  border-radius: 7px;
   background: var(--fill);
   overflow: hidden;
 }
 
 .p-num-btn {
-  width: 28px;
-  height: 32px;
+  width: 24px;
+  height: 28px;
   border: 0;
   background: transparent;
   color: var(--ink-2);
   font: inherit;
-  font-size: 15px;
+  font-size: 14px;
   cursor: pointer;
   transition: transform 160ms var(--ease-out);
 }
 
 .p-num-input {
-  width: 42px;
-  height: 32px;
+  width: 36px;
+  height: 28px;
   border: 0;
   background: transparent;
   color: var(--ink);
@@ -344,13 +339,13 @@ kbd {
 
 /* Slider: tracks the pointer 1:1, applies live. */
 .p-slider-row + .p-slider-row {
-  margin-top: 6px;
+  margin-top: 4px;
 }
 
 .p-slider-control {
   display: flex;
   align-items: center;
-  height: 24px;
+  height: 22px;
   touch-action: none;
   cursor: pointer;
 }
@@ -358,7 +353,7 @@ kbd {
 .p-slider-track {
   position: relative;
   width: 100%;
-  height: 4px;
+  height: 3px;
   border-radius: 999px;
   background: var(--fill-2);
 }
@@ -369,8 +364,8 @@ kbd {
 }
 
 .p-slider-thumb {
-  width: 16px;
-  height: 16px;
+  width: 14px;
+  height: 14px;
   border-radius: 50%;
   background: #fff;
   box-shadow: 0 1px 4px rgba(0, 0, 0, 0.45);
@@ -383,23 +378,23 @@ kbd {
 
 /* Colour swatches */
 .sw-bar {
-  height: 8px;
+  height: 6px;
   border-radius: 999px;
 }
 
 .sw-row {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px;
-  margin-top: 12px;
+  gap: 6px;
+  margin-top: 10px;
 }
 
 .sw-item {
-  width: 34px;
-  height: 34px;
+  width: 28px;
+  height: 28px;
   padding: 0;
   border: 1px solid rgba(255, 255, 255, 0.14);
-  border-radius: 9px;
+  border-radius: 7px;
   cursor: pointer;
   transition: transform 160ms var(--ease-out);
 }
@@ -412,16 +407,14 @@ kbd {
 .sw-add {
   background: var(--fill);
   color: var(--ink-2);
-  font: inherit;
-  font-size: 18px;
-  font-weight: 300;
+  font: 300 16px system-ui, sans-serif;
 }
 
-/* Popups: solid, the same material as the panel. */
+/* Popups: solid, a step lighter than the panel, scaling from their trigger. */
 .pop {
   border: 1px solid var(--line);
-  border-radius: 12px;
-  background: #1a1a20;
+  border-radius: 10px;
+  background: var(--pop-bg);
   box-shadow: 0 16px 40px rgba(0, 0, 0, 0.55);
   transform-origin: var(--transform-origin);
   transition:
@@ -436,17 +429,17 @@ kbd {
 }
 
 .p-menu {
-  min-width: 180px;
+  min-width: 168px;
   padding: 4px;
 }
 
 .p-menu-item {
   display: flex;
   align-items: center;
-  gap: 10px;
-  height: 32px;
+  gap: 8px;
+  height: 28px;
   padding: 0 8px;
-  border-radius: 7px;
+  border-radius: 6px;
   color: var(--ink);
   cursor: pointer;
   outline: 0;
@@ -457,28 +450,28 @@ kbd {
 }
 
 .p-menu-chip {
-  width: 44px;
-  height: 12px;
+  width: 40px;
+  height: 10px;
   border-radius: 999px;
 }
 
-/* Colour picker */
+/* Colour picker (after the Figma frame: 240 wide, 216 square, 16 px tracks) */
 .cp-pop {
-  width: 260px;
+  width: 240px;
 }
 
 .cp-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  height: 44px;
-  padding: 0 8px 0 14px;
+  height: 36px;
+  padding: 0 6px 0 12px;
   border-bottom: 1px solid var(--line);
 }
 
 .cp-title {
   margin: 0;
-  font-size: 13px;
+  font-size: 12px;
   font-weight: 600;
 }
 
@@ -486,11 +479,11 @@ kbd {
 .cp-icon {
   display: grid;
   place-items: center;
-  width: 28px;
-  height: 28px;
+  width: 24px;
+  height: 24px;
   padding: 0;
   border: 0;
-  border-radius: 7px;
+  border-radius: 6px;
   background: transparent;
   color: var(--ink-2);
   cursor: pointer;
@@ -501,14 +494,14 @@ kbd {
 
 .cp {
   display: grid;
-  gap: 12px;
-  padding: 14px;
+  gap: 10px;
+  padding: 12px;
 }
 
 .cp-sv {
   position: relative;
-  height: 200px;
-  border-radius: 8px;
+  aspect-ratio: 1;
+  border-radius: 6px;
   cursor: crosshair;
   touch-action: none;
 }
@@ -536,92 +529,192 @@ kbd {
   border: 2px solid #fff;
   border-radius: 50%;
   box-shadow:
-    0 0 0 1px rgba(0, 0, 0, 0.35),
+    0 0 0 1px rgba(0, 0, 0, 0.3),
     0 1px 4px rgba(0, 0, 0, 0.4);
   pointer-events: none;
 }
 
-.cp-row {
+.cp-sliders {
   display: flex;
   align-items: center;
+  gap: 8px;
+}
+
+.cp-tool {
+  display: grid;
+  place-items: center;
+  width: 24px;
+}
+
+.cp-tracks {
+  display: grid;
+  flex: 1;
   gap: 10px;
 }
 
-.cp-hue {
-  flex: 1;
-}
-
-.cp-hue-control {
+.cp-track-control {
   display: flex;
   align-items: center;
-  height: 20px;
+  height: 16px;
   touch-action: none;
   cursor: pointer;
 }
 
-.cp-hue-track {
+.cp-track-rail {
   position: relative;
   width: 100%;
-  height: 12px;
+  height: 16px;
   border-radius: 999px;
-  background: linear-gradient(90deg, #f00, #ff0, #0f0, #0ff, #00f, #f0f, #f00);
+  /* Keep the thumb's centre inside the rail at both ends. */
+  margin: 0 8px;
 }
 
-.cp-hue-thumb {
+.cp-track-fill {
+  position: absolute;
+  inset: 0 -8px;
+  border-radius: 999px;
+  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.2);
+}
+
+.cp-track-rail[data-checker]::before {
+  content: '';
+  position: absolute;
+  inset: 0 -8px;
+  border-radius: 999px;
+  background: var(--checker);
+}
+
+.cp-track-thumb {
   width: 16px;
   height: 16px;
-  border: 2px solid #fff;
   border-radius: 50%;
+  background: var(--checker);
   box-shadow:
-    0 0 0 1px rgba(0, 0, 0, 0.35),
-    0 1px 4px rgba(0, 0, 0, 0.4);
+    0 0 0 2px #fff,
+    0 1px 4px rgba(0, 0, 0, 0.45);
+}
+
+.cp-track-thumb span {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: inherit;
+}
+
+.cp-values {
+  display: flex;
+  gap: 6px;
+  align-items: center;
 }
 
 .cp-format {
-  display: grid;
-  place-items: center;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
   width: 54px;
-  height: 32px;
+  height: 26px;
+  padding: 0 7px 0 9px;
   border: 1px solid var(--line);
-  border-radius: 8px;
-  color: var(--ink-2);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  cursor: pointer;
+  transition:
+    transform 160ms var(--ease-out),
+    background-color 150ms ease;
+}
+
+.cp-format-menu {
+  min-width: 96px;
+}
+
+.cp-fields {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  height: 26px;
+  border-radius: 6px;
+  background: var(--fill);
+  overflow: hidden;
+}
+
+.cp-input {
+  width: 100%;
+  min-width: 0;
+  height: 26px;
+  padding: 0 6px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--ink);
+  font: 12px ui-monospace, 'SF Mono', monospace;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
 }
 
 .cp-hex {
   flex: 1;
-  min-width: 0;
-  height: 32px;
-  padding: 0 10px;
-  border: 1px solid transparent;
-  border-radius: 8px;
-  background: var(--fill);
-  color: var(--ink);
-  font: 13px ui-monospace, monospace;
-  letter-spacing: 0.04em;
+  text-align: left;
+  padding-left: 8px;
+  letter-spacing: 0.03em;
   text-transform: uppercase;
 }
 
-.cp-hex[aria-invalid] {
+.cp-input:focus {
+  border-color: var(--accent);
+  outline: 0;
+}
+
+.cp-input[aria-invalid] {
   border-color: #ff5c5c;
+}
+
+.cp-num {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  min-width: 0;
+}
+
+/* RGB, HSL and HSB show three short numbers side by side: keep the padding tight. */
+.cp-num .cp-input {
+  padding: 0 2px;
+}
+
+.cp-num:last-child {
+  flex: 0 0 48px;
+}
+
+.cp-suffix {
+  padding-right: 7px;
+  color: var(--ink-2);
+}
+
+.cp-divider {
+  flex: none;
+  width: 1px;
+  background: rgba(0, 0, 0, 0.35);
 }
 
 /* Custom tile text */
 .tk {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px;
-  margin-top: 12px;
+  gap: 6px;
+  margin-top: 10px;
 }
 
 .tk-item {
-  width: 44px;
-  height: 34px;
+  width: 38px;
+  height: 28px;
   padding: 0;
   border: 1px solid rgba(255, 255, 255, 0.14);
-  border-radius: 9px;
+  border-radius: 7px;
   background: var(--fill);
   color: var(--ink);
-  font: 500 14px 'IBM Plex Mono', ui-monospace, monospace;
+  font: 500 12px 'IBM Plex Mono', ui-monospace, monospace;
   text-align: center;
   cursor: text;
 }
@@ -633,7 +726,7 @@ kbd {
 
 .tk-add {
   color: var(--ink-2);
-  font: 300 18px system-ui, sans-serif;
+  font: 300 16px system-ui, sans-serif;
   cursor: pointer;
   transition: transform 160ms var(--ease-out);
 }
@@ -644,7 +737,7 @@ kbd {
   grid-template-columns: repeat(5, minmax(0, 1fr));
   gap: 2px;
   padding: 2px;
-  border-radius: 9px;
+  border-radius: 8px;
   background: var(--fill);
 }
 
@@ -653,13 +746,13 @@ kbd {
 }
 
 .p-seg-item {
-  height: 30px;
+  height: 26px;
   border: 0;
-  border-radius: 7px;
+  border-radius: 6px;
   background: transparent;
   color: var(--ink-2);
   font: inherit;
-  font-size: 12px;
+  font-size: 11px;
   font-variant-numeric: tabular-nums;
   cursor: pointer;
   transition:
@@ -674,9 +767,9 @@ kbd {
 }
 
 .p-note {
-  margin: 10px 0 0;
+  margin: 8px 0 0;
   color: var(--ink-3);
-  font-size: 12px;
+  font-size: 11px;
 }
 
 .p-note-full {
@@ -685,7 +778,7 @@ kbd {
 }
 
 .p-foot {
-  padding-top: 8px;
+  padding-top: 6px;
 }
 
 /* Phones: the panel becomes a sheet along the bottom and the canvas takes the top. */

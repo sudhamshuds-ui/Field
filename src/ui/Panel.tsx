@@ -1,4 +1,4 @@
-import { useRef } from 'react'
+import { useRef, useState } from 'react'
 import { Slider } from '@base-ui/react/slider'
 import { Switch } from '@base-ui/react/switch'
 import { NumberField } from '@base-ui/react/number-field'
@@ -50,9 +50,6 @@ export function Panel({ actions }: { actions: Actions }) {
       >
         <header className="p-head">
           <span className="p-title">Field</span>
-          <button type="button" className="p-ghost" onClick={() => s.togglePanel(false)}>
-            Hide <kbd>H</kbd>
-          </button>
         </header>
 
         <section className="p-section">
@@ -138,9 +135,6 @@ export function Panel({ actions }: { actions: Actions }) {
               </Toggle>
             ))}
           </ToggleGroup>
-          <button type="button" className="p-btn p-wide" onClick={actions.toggleFullscreen}>
-            Fullscreen <kbd>F</kbd>
-          </button>
         </section>
 
         <section className="p-section">
@@ -226,46 +220,106 @@ function Swatches() {
   const set = useSettings((s) => s.set)
   const update = (i: number, hex: string) => set({ colors: useSettings.getState().colors.map((c, j) => (j === i ? hex : c)) })
   const remove = (i: number) => set({ colors: colors.filter((_, j) => j !== i) })
-  const add = () => set({ colors: [...colors, colors[colors.length - 1] ?? '#ffffff'] })
 
   return (
     <div className="sw">
-      <div className="sw-bar" style={{ background: `linear-gradient(90deg, ${colors.join(', ')})` }} />
+      <div
+        className="sw-bar"
+        style={{
+          background: `linear-gradient(90deg, ${colors.join(', ')}), repeating-conic-gradient(#8a8a8a 0 25%, #c8c8c8 0 50%) 50% / 8px 8px`,
+        }}
+      />
       <div className="sw-row">
         {colors.map((c, i) => (
           <Popover.Root key={i}>
-            <Popover.Trigger className="sw-item" style={{ background: c }} aria-label={`Colour ${i + 1}, ${c}`} />
-            <Popover.Portal>
-              <Popover.Positioner side="left" align="start" sideOffset={12} collisionPadding={8}>
-                <Popover.Popup className="pop cp-pop" data-ui>
-                  <div className="cp-head">
-                    <Popover.Title className="cp-title">Colour {i + 1}</Popover.Title>
-                    <div className="p-inline">
-                      {colors.length > 2 && (
-                        <Popover.Close className="p-ghost" onClick={() => remove(i)}>
-                          Remove
-                        </Popover.Close>
-                      )}
-                      <Popover.Close className="cp-close" aria-label="Close">
-                        <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true">
-                          <path d="M3 3l8 8M11 3l-8 8" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" />
-                        </svg>
-                      </Popover.Close>
-                    </div>
-                  </div>
-                  <ColorPicker value={c} onChange={(hex) => update(i, hex)} />
-                </Popover.Popup>
-              </Popover.Positioner>
-            </Popover.Portal>
+            <Popover.Trigger className="sw-item" style={{ background: chip(c) }} aria-label={`Colour ${i + 1}, ${c}`} />
+            <PickerPopup title={`Colour ${i + 1}`} onRemove={colors.length > 2 ? () => remove(i) : undefined}>
+              <ColorPicker value={c} onChange={(hex) => update(i, hex)} />
+            </PickerPopup>
           </Popover.Root>
         ))}
-        {colors.length < MAX_COLORS && (
-          <button type="button" className="sw-item sw-add" onClick={add} aria-label="Add colour">
-            +
-          </button>
-        )}
+        {colors.length < MAX_COLORS && <AddSwatch />}
       </div>
     </div>
+  )
+}
+
+/** A swatch's fill: the colour over a checkerboard, so opacity shows. */
+function chip(color: string) {
+  return `linear-gradient(${color}, ${color}), repeating-conic-gradient(#8a8a8a 0 25%, #c8c8c8 0 50%) 50% / 8px 8px`
+}
+
+function PickerPopup(props: { title: string; onRemove?: () => void; children: React.ReactNode }) {
+  return (
+    <Popover.Portal>
+      <Popover.Positioner side="left" align="start" sideOffset={10} collisionPadding={8}>
+        <Popover.Popup className="pop cp-pop" data-ui>
+          <div className="cp-head">
+            <Popover.Title className="cp-title">{props.title}</Popover.Title>
+            <div className="p-inline">
+              {props.onRemove && (
+                <Popover.Close className="cp-close" aria-label="Remove colour" onClick={props.onRemove}>
+                  <svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true">
+                    <path
+                      d="M3 4.5h10M6.5 4.5V3h3v1.5M5 4.5l.6 8.5h4.8l.6-8.5"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="1.2"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    />
+                  </svg>
+                </Popover.Close>
+              )}
+              <Popover.Close className="cp-close" aria-label="Close">
+                <svg width="12" height="12" viewBox="0 0 14 14" aria-hidden="true">
+                  <path d="M3 3l8 8M11 3l-8 8" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+                </svg>
+              </Popover.Close>
+            </div>
+          </div>
+          {props.children}
+        </Popover.Popup>
+      </Popover.Positioner>
+    </Popover.Portal>
+  )
+}
+
+/**
+ * "+" opens the picker for a new colour, starting from the last one. The colour is only
+ * added once you change it; closing without a change adds nothing.
+ */
+function AddSwatch() {
+  const [open, setOpen] = useState(false)
+  const [index, setIndex] = useState<number | null>(null)
+  const colors = useSettings((s) => s.colors)
+  const value = index != null ? colors[index] : colors[colors.length - 1]
+
+  const change = (hex: string) => {
+    const cur = useSettings.getState().colors
+    if (index == null) {
+      useSettings.getState().set({ colors: [...cur, hex] })
+      setIndex(cur.length)
+    } else {
+      useSettings.getState().set({ colors: cur.map((c, j) => (j === index ? hex : c)) })
+    }
+  }
+
+  return (
+    <Popover.Root
+      open={open}
+      onOpenChange={(o) => {
+        setOpen(o)
+        if (!o) setIndex(null)
+      }}
+    >
+      <Popover.Trigger className="sw-item sw-add" aria-label="Add colour">
+        +
+      </Popover.Trigger>
+      <PickerPopup title="New colour">
+        <ColorPicker value={value} onChange={change} />
+      </PickerPopup>
+    </Popover.Root>
   )
 }
 

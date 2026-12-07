@@ -84,14 +84,19 @@ export function randomSeed(): number {
   return Math.floor(Math.random() * 1000)
 }
 
-const HEX = /^#?([0-9a-f]{6}|[0-9a-f]{3})$/i
+const HEX = /^#?([0-9a-f]{8}|[0-9a-f]{6}|[0-9a-f]{3})$/i
 
-/** "#AbC123", "abc123" or "#abc" to "#aabbcc"; null if it is not a hex colour. */
+/**
+ * "#AbC123", "abc123", "#abc" to "#aabbcc"; "#rrggbbaa" keeps its opacity (dropped when
+ * fully opaque). Null if it is not a hex colour.
+ */
 export function normalizeHex(input: string): string | null {
   const m = HEX.exec(input.trim())
   if (!m) return null
-  const h = m[1].length === 3 ? [...m[1]].map((c) => c + c).join('') : m[1]
-  return `#${h.toLowerCase()}`
+  let h = m[1].length === 3 ? [...m[1]].map((c) => c + c).join('') : m[1]
+  h = h.toLowerCase()
+  if (h.length === 8 && h.endsWith('ff')) h = h.slice(0, 6)
+  return `#${h}`
 }
 
 /** Keep at most two characters (emoji count as one). */

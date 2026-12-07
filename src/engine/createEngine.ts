@@ -524,8 +524,11 @@ export function createEngine(canvas: HTMLCanvasElement, params: Params): Engine 
       const rgb = samplePalette(paletteColors(), i / 9)
       stopColors[i].set(rgb[0], rgb[1], rgb[2])
       stopPos[i] = i / 9
-      const [L, a, b] = srgbToOklab(rgb)
-      cellUniforms.uStopLab.value[i].set(L, a, b)
+      // A stop's opacity: over the black background, colour at opacity k is the colour
+      // scaled by k in linear light, which in OKLab is exactly a scale by cbrt(k).
+      const k = Math.cbrt(rgb[3])
+      const [L, a, b] = srgbToOklab([rgb[0], rgb[1], rgb[2]])
+      cellUniforms.uStopLab.value[i].set(L * k, a * k, b * k)
     }
     viewUniforms.uMediaBlend.value = params.mediaBlend
     if (mediaVideo && mediaTex) {
@@ -616,7 +619,10 @@ export function createEngine(canvas: HTMLCanvasElement, params: Params): Engine 
 
   function writeInk(target: Vector3, t: number) {
     const wrapped = ((t % 1) + 1) % 1
-    const [L, aa, bb] = srgbToOklab(samplePalette(paletteColors(), wrapped))
+    const c = samplePalette(paletteColors(), wrapped)
+    const k = Math.cbrt(c[3])
+    const [L0, a0, b0] = srgbToOklab([c[0], c[1], c[2]])
+    const [L, aa, bb] = [L0 * k, a0 * k, b0 * k]
     target.set(L, aa, bb)
   }
 
@@ -786,11 +792,11 @@ export function createEngine(canvas: HTMLCanvasElement, params: Params): Engine 
     if (click) pointer.click = 1
   }
 
-  // Auto mode: a virtual pointer wanders on a smooth, seed-shaped path. Its pace rises,
-  // falls and sometimes rests (so shapes get time to recede), and it clicks now and
-  // then. It feeds the same input path as a real pointer, so everything behaves alike.
+  // Auto mode: a virtual pointer wanders on a smooth, seed-shaped path, forever. Its
+  // pace rises and falls but never stops, so the piece keeps flowing, and it clicks now
+  // and then. It feeds the same input path as a real pointer, so everything behaves alike.
   // Any real input takes over; auto resumes after a short idle.
-  const AUTO_IDLE_MS = 2000
+  const AUTO_IDLE_MS = 1200
   let userAt = -Infinity
   let autoOn = false
   let autoPath = 0
@@ -816,10 +822,9 @@ export function createEngine(canvas: HTMLCanvasElement, params: Params): Engine 
       autoNextClick = autoReal + 1.5
     }
     autoReal += dt
-    const pace = Math.max(
-      0,
-      0.55 + 0.75 * Math.sin(autoReal * 0.23 + seeded(1) * 6.283) + 0.25 * Math.sin(autoReal * 0.61 + seeded(2) * 6.283),
-    )
+    // Always between about 0.35 and 1.25: slower and faster passes, never a halt.
+    const pace =
+      0.8 + 0.3 * Math.sin(autoReal * 0.23 + seeded(1) * 6.283) + 0.15 * Math.sin(autoReal * 0.61 + seeded(2) * 6.283)
     autoPath += dt * pace
     const t = autoPath
     const u =
@@ -1102,13 +1107,25 @@ export function createEngine(canvas: HTMLCanvasElement, params: Params): Engine 
 }
 
 /** Colour at t (0..1) along a palette, interpolated in sRGB between its stops. */
-function samplePalette(colors: string[], t: number): [number, number, number] {
+/** Colour and opacity at t (0..1) along a list of stops, interpolated between them. */
+function samplePalette(colors: string[], t: number): [number, number, number, number] {
+  if (colors.length === 1) colors = [colors[0], colors[0]]
   const x = Math.min(1, Math.max(0, t)) * (colors.length - 1)
   const i = Math.min(colors.length - 2, Math.floor(x))
   const f = x - i
   const a = colorToRgb(colors[i])
   const b = colorToRgb(colors[i + 1])
-  return [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f, a[2] + (b[2] - a[2]) * f]
+  const aa = hexAlpha(colors[i])
+  const ba = hexAlpha(colors[i + 1])
+  return [a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f, a[2] + (b[2] - a[2]) * f, aa + (ba - aa) * f]
+}
+
+/** Opacity from an 8-digit hex ("#rrggbbaa"); 1 for any other colour. */
+function hexAlpha(color: string): number {
+  const h = color.trim().replace('#', '')
+  if (h.length !== 8) return 1
+  const v = Number.parseInt(h.slice(6), 16)
+  return Number.isNaN(v) ? 1 : v / 255
 }
 
 function clamp01(n: number) {
