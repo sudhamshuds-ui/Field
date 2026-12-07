@@ -36,7 +36,10 @@ export type Settings = {
   exportFormat: ExportFormat
   exportSize: ExportSize
   exportFps: 30 | 60
-  /** Length of a clip (no recording), in seconds. */
+  /**
+   * Length in seconds: a recording stops itself after it (0 = until Stop), and without a
+   * recording exports render this much from now (10 s when it is 0).
+   */
   clipSeconds: number
 }
 

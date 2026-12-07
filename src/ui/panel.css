@@ -1384,3 +1384,205 @@
     }
   }
 }
+
+/* ---- Export, Figma style: Size ▾ · Format ▾ · •••, then Record and Export ---------- */
+
+.x-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr) 28px;
+  gap: 6px;
+}
+
+.dd-trigger {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
+  height: 28px;
+  padding: 0 6px 0 9px;
+  border: 0;
+  border-radius: 7px;
+  background: var(--fill);
+  color: var(--ink);
+  font: inherit;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+  transition:
+    transform 160ms var(--ease-out),
+    background-color 150ms ease;
+}
+
+.dd-trigger:active,
+.dd-more:active {
+  transform: scale(0.97);
+}
+
+.dd-trigger[data-popup-open] {
+  background: var(--fill-2);
+}
+
+.dd-value {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dd-icon {
+  display: grid;
+  place-items: center;
+  color: var(--ink-2);
+}
+
+.dd-more {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--ink-2);
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+  transition:
+    transform 160ms var(--ease-out),
+    color 150ms ease,
+    background-color 150ms ease;
+}
+
+.dd-more:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.dd-more[data-popup-open] {
+  background: var(--fill-2);
+  color: var(--ink);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .dd-trigger:hover,
+  .dd-more:hover:not(:disabled) {
+    background: var(--fill-2);
+    color: var(--ink);
+  }
+}
+
+.dd-popup {
+  min-width: var(--anchor-width);
+  padding: 4px;
+  outline: 0;
+}
+
+.dd-item {
+  display: grid;
+  grid-template-columns: 16px auto 1fr;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 10px 0 6px;
+  border-radius: 6px;
+  color: var(--ink);
+  font: 12px/1 system-ui, -apple-system, 'Segoe UI', sans-serif;
+  cursor: pointer;
+  outline: 0;
+  white-space: nowrap;
+}
+
+.dd-item[data-highlighted] {
+  background: var(--fill-2);
+}
+
+.dd-check {
+  grid-column: 1;
+  display: grid;
+  place-items: center;
+}
+
+.dd-text {
+  grid-column: 2;
+}
+
+.dd-hint {
+  grid-column: 3;
+  justify-self: end;
+  padding-left: 14px;
+  color: var(--ink-3);
+  font-variant-numeric: tabular-nums;
+}
+
+.x-more {
+  width: 244px;
+  padding: 12px;
+}
+
+.x-more-title {
+  margin: 0 0 4px;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.x-more-label {
+  display: block;
+  margin: 10px 0 6px;
+  color: var(--ink-2);
+}
+
+.x-take {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 28px;
+  margin-top: 8px;
+  color: var(--ink-2);
+}
+
+.x-actions {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.x-actions .p-btn {
+  min-width: 0;
+  white-space: nowrap;
+}
+
+.p-wide.p-primary {
+  margin-top: 8px;
+}
+
+.p-rec[data-recording] {
+  background: rgba(255, 69, 58, 0.16);
+}
+
+/* Phone menu: the same row, larger to touch. */
+.mm-body .x-row {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr) 44px;
+  gap: 8px;
+}
+
+.mm-body .dd-trigger,
+.mm-body .dd-more {
+  height: 44px;
+  border-radius: 10px;
+  font-size: 14px;
+}
+
+.mm-body .dd-more {
+  width: 44px;
+}
+
+.mm-body .x-actions .p-btn {
+  height: 48px;
+}
+
+@media (pointer: coarse) {
+  .dd-item {
+    height: 44px;
+    font-size: 14px;
+  }
+}

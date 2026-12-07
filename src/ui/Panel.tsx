@@ -6,6 +6,7 @@ import { ToggleGroup } from '@base-ui/react/toggle-group'
 import { Toggle } from '@base-ui/react/toggle'
 import { Popover } from '@base-ui/react/popover'
 import { Menu } from '@base-ui/react/menu'
+import { Select } from '@base-ui/react/select'
 import {
   ASPECTS,
   MAX_COLORS,
@@ -260,15 +261,19 @@ function CanvasBody() {
   )
 }
 
+/**
+ * Export, Figma style: the two choices that matter most (Size, Format) as dropdowns in one
+ * row, the rarer ones (frame rate, length) one level deeper behind •••, then Record and
+ * Export. Apple: show the common path first, advanced options one level down.
+ */
 function ExportBody({ actions }: { actions: Actions }) {
   const s = useSettings()
   const since = useExport((x) => x.recordingSince)
+  const limit = useExport((x) => x.recordLimit)
   const takeSeconds = useExport((x) => x.takeSeconds)
   const busy = useExport((x) => x.progress != null)
   const message = useExport((x) => x.message)
   const elapsed = useElapsed(since)
-  const recording = since != null
-  const video = s.exportFormat !== 'png'
   // Re-measure when the engine appears, the window changes size, or the frame changes.
   useExport((x) => x.ready)
   useExport((x) => x.frameTick)
@@ -279,101 +284,176 @@ function ExportBody({ actions }: { actions: Actions }) {
     },
     () => `${window.innerWidth}x${window.innerHeight}`,
   )
-  const dims = actions.dimensions(s.exportSize)
-  const what = s.exportFormat === 'png' ? 'PNG' : s.exportFormat === 'mp4' ? 'MP4' : 'frames'
-  const exportLabel = !video ? 'Export PNG' : takeSeconds != null ? `Export recording as ${what}` : `Export ${s.clipSeconds} s ${what}`
+  const recording = since != null
+  const video = s.exportFormat !== 'png'
+  const dims = (size: ExportSize) => {
+    const d = actions.dimensions(size)
+    return d ? `${d.width} × ${d.height}` : ''
+  }
+  const length = s.clipSeconds || 10
+  const exportLabel = !video ? 'Export PNG' : takeSeconds != null ? 'Export take' : `Export ${length} s`
+  const recLabel = recording
+    ? `Stop ${limit ? clock(Math.ceil(Math.max(0, limit - elapsed))) : clock(elapsed)}`
+    : takeSeconds != null
+      ? 'Record again'
+      : s.clipSeconds
+        ? `Record ${s.clipSeconds} s`
+        : 'Record'
 
   return (
     <>
-      <Segmented
-        label="Format"
-        value={s.exportFormat}
-        options={[
-          { value: 'png', label: 'PNG' },
-          { value: 'mp4', label: 'MP4' },
-          { value: 'frames', label: 'Frames' },
-        ]}
-        onChange={(v) => s.set({ exportFormat: v as ExportFormat })}
-      />
-      <div className="p-row p-row-tight p-sub">
-        <span className="p-label">Size</span>
-        <span className="p-value">{dims ? `${dims.width} × ${dims.height}` : ''}</span>
+      <div className="x-row">
+        <Dropdown
+          label="Size"
+          className="x-size"
+          value={s.exportSize}
+          options={[
+            { value: 'screen', label: 'Screen', hint: dims('screen') },
+            { value: '1080', label: '1080p', hint: dims('1080') },
+            { value: '2160', label: '4K', hint: dims('2160') },
+          ]}
+          onChange={(v) => s.set({ exportSize: v as ExportSize })}
+        />
+        <Dropdown
+          label="Format"
+          className="x-format"
+          value={s.exportFormat}
+          options={[
+            { value: 'png', label: 'PNG' },
+            { value: 'mp4', label: 'MP4' },
+            { value: 'frames', label: 'PNG sequence' },
+          ]}
+          onChange={(v) => s.set({ exportFormat: v as ExportFormat })}
+        />
+        <MoreOptions disabled={!video} />
       </div>
-      <Segmented
-        label="Size"
-        value={s.exportSize}
-        options={[
-          { value: 'screen', label: 'Screen' },
-          { value: '1080', label: '1080p' },
-          { value: '2160', label: '4K' },
-        ]}
-        onChange={(v) => s.set({ exportSize: v as ExportSize })}
-      />
-      {video && (
-        <>
-          <div className="p-row p-row-tight p-sub">
-            <span className="p-label">Frame rate</span>
-          </div>
-          <Segmented
-            label="Frame rate"
-            value={String(s.exportFps)}
-            options={[
-              { value: '30', label: '30 fps' },
-              { value: '60', label: '60 fps' },
-            ]}
-            onChange={(v) => s.set({ exportFps: Number(v) as 30 | 60 })}
-          />
-          <div className="p-row p-row-tight p-sub">
-            <span className="p-label">{takeSeconds != null && !recording ? 'Recording' : 'Length'}</span>
-            {takeSeconds != null && !recording && (
-              <span className="p-value">
-                {clock(takeSeconds)}
-                <button type="button" className="p-ghost p-discard" onClick={actions.discardTake}>
-                  Discard
-                </button>
-              </span>
-            )}
-          </div>
-          {takeSeconds == null && !recording && (
+      {video && takeSeconds != null && !recording && (
+        <div className="x-take">
+          <span>
+            Take <span className="p-value">{clock(takeSeconds)}</span>
+          </span>
+          <button type="button" className="p-ghost" onClick={actions.discardTake}>
+            Discard
+          </button>
+        </div>
+      )}
+      <div className={video ? 'x-actions' : undefined}>
+        {video && (
+          <button
+            type="button"
+            className="p-btn p-rec"
+            data-recording={recording || undefined}
+            onClick={recording ? actions.stopRecording : actions.startRecording}
+            disabled={busy}
+          >
+            <span className={recording ? 'rec-dot' : 'rec-dot rec-dot-idle'} aria-hidden="true" />
+            {recLabel}
+          </button>
+        )}
+        <button
+          type="button"
+          className={video ? 'p-btn p-primary' : 'p-btn p-wide p-primary'}
+          onClick={() => void actions.runExport()}
+          disabled={busy || recording}
+        >
+          {exportLabel}
+        </button>
+      </div>
+      {message && <p className="p-note p-msg">{message}</p>}
+    </>
+  )
+}
+
+/** A Figma-style dropdown: the chosen option in a compact field, a checked list on open. */
+function Dropdown(props: {
+  label: string
+  className?: string
+  value: string
+  options: { value: string; label: string; hint?: string }[]
+  onChange: (value: string) => void
+}) {
+  return (
+    <Select.Root
+      value={props.value}
+      onValueChange={(v) => v != null && props.onChange(v as string)}
+      items={props.options.map((o) => ({ value: o.value, label: o.label }))}
+    >
+      <Select.Trigger className={`dd-trigger ${props.className ?? ''}`} aria-label={props.label}>
+        <Select.Value className="dd-value" />
+        <Select.Icon className="dd-icon">
+          <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true">
+            <path d="M3 4.5l3 3 3-3" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" />
+          </svg>
+        </Select.Icon>
+      </Select.Trigger>
+      <Select.Portal>
+        <Select.Positioner className="pop-layer" sideOffset={4}>
+          <Select.Popup className="pop dd-popup" data-ui>
+            {props.options.map((o) => (
+              <Select.Item key={o.value} value={o.value} className="dd-item">
+                <Select.ItemIndicator className="dd-check">
+                  <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true">
+                    <path d="M3 7.5l2.5 2.5L11 4.5" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+                  </svg>
+                </Select.ItemIndicator>
+                <Select.ItemText className="dd-text">{o.label}</Select.ItemText>
+                {o.hint && <span className="dd-hint">{o.hint}</span>}
+              </Select.Item>
+            ))}
+          </Select.Popup>
+        </Select.Positioner>
+      </Select.Portal>
+    </Select.Root>
+  )
+}
+
+/** ••• : video options one level deeper — frame rate and length. */
+function MoreOptions({ disabled }: { disabled: boolean }) {
+  const s = useSettings()
+  return (
+    <Popover.Root>
+      <Popover.Trigger className="dd-more" aria-label="Video options" disabled={disabled}>
+        <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
+          <circle cx="3.5" cy="8" r="1.3" fill="currentColor" />
+          <circle cx="8" cy="8" r="1.3" fill="currentColor" />
+          <circle cx="12.5" cy="8" r="1.3" fill="currentColor" />
+        </svg>
+      </Popover.Trigger>
+      <Popover.Portal>
+        <Popover.Positioner className="pop-layer" side="bottom" align="end" sideOffset={6} collisionPadding={8}>
+          <Popover.Popup className="pop x-more" data-ui>
+            <Popover.Title className="x-more-title">Video</Popover.Title>
+            <span className="p-label x-more-label">Frame rate</span>
             <Segmented
-              label="Clip length"
+              label="Frame rate"
+              value={String(s.exportFps)}
+              options={[
+                { value: '30', label: '30 fps' },
+                { value: '60', label: '60 fps' },
+              ]}
+              onChange={(v) => s.set({ exportFps: Number(v) as 30 | 60 })}
+            />
+            <span className="p-label x-more-label">Length</span>
+            <Segmented
+              label="Length"
               value={String(s.clipSeconds)}
               options={[
                 { value: '5', label: '5 s' },
                 { value: '10', label: '10 s' },
                 { value: '20', label: '20 s' },
+                { value: '0', label: '∞' },
               ]}
               onChange={(v) => s.set({ clipSeconds: Number(v) })}
             />
-          )}
-          {recording ? (
-            <button type="button" className="p-btn p-wide p-rec" onClick={actions.stopRecording}>
-              <span className="rec-dot" aria-hidden="true" /> Stop recording · {clock(elapsed)}
-            </button>
-          ) : (
-            <button type="button" className="p-btn p-wide p-rec" onClick={actions.startRecording} disabled={busy}>
-              <span className="rec-dot rec-dot-idle" aria-hidden="true" /> {takeSeconds != null ? 'Record again' : 'Record'}
-            </button>
-          )}
-          <p className="p-note">
-            {recording
-              ? 'Paint and change settings; everything goes into the take.'
-              : takeSeconds != null
-                ? 'Exports render the recording frame by frame, at the size and frame rate above.'
-                : `No recording yet: exports render the next ${s.clipSeconds} seconds from now.`}
-          </p>
-        </>
-      )}
-      <button
-        type="button"
-        className="p-btn p-wide p-primary"
-        onClick={() => void actions.runExport()}
-        disabled={busy || recording}
-      >
-        {exportLabel}
-      </button>
-      {message && <p className="p-note p-msg">{message}</p>}
-    </>
+            <p className="p-note">
+              {s.clipSeconds
+                ? `Record stops by itself after ${s.clipSeconds} s. With no take, Export renders the next ${s.clipSeconds} s.`
+                : 'Record runs until you stop it. With no take, Export renders the next 10 s.'}
+            </p>
+          </Popover.Popup>
+        </Popover.Positioner>
+      </Popover.Portal>
+    </Popover.Root>
   )
 }
 

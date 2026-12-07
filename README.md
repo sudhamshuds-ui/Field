@@ -29,7 +29,7 @@ The picture fills the region left of the controls panel. **H** collapses the pan
 - **Colours**: click a swatch to edit it (picker, opacity, eyedropper, Hex, RGB, HSL or HSB), **+** to pick a new one, **Presets** to load a built-in palette.
 - **Characters**: two-digit numbers, or your own boxes of one or two characters.
 - **Canvas**: Fit, 16:9, 9:16, 1:1 or 4:5.
-- **Export**: PNG, MP4 or PNG sequence (zip), at screen size, 1080p or 4K, 30 or 60 fps. **Record** captures what you do (gestures and setting changes) and exports render it frame by frame, so the video is smooth whatever your device managed live; without a recording, exports render the next 5, 10 or 20 seconds.
+- **Export**: PNG, MP4 or PNG sequence (zip), at screen size, 1080p or 4K, 30 or 60 fps. **Record** captures what you do (gestures and setting changes) and exports render it frame by frame, so the video is smooth whatever your device managed live. With a length set (••• menu: 5, 10 or 20 s) a recording counts down and stops itself; ∞ runs until Stop. Without a recording, exports render that length from now.
 - **Move** the pointer or drag a finger to paint. Shapes only grow while you move; a still pointer adds nothing.
 - **Click** or tap to send a larger ripple.
 - **F** toggles fullscreen.

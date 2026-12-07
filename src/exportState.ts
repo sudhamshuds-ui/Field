@@ -9,6 +9,8 @@ type ExportState = {
   frameTick: number
   /** performance.now() when recording started, or null. */
   recordingSince: number | null
+  /** Seconds the recording stops itself after (it counts down), or null to run until Stop. */
+  recordLimit: number | null
   /** Length of the recorded take in seconds, or null when there is none. */
   takeSeconds: number | null
   /** 0..1 while an export renders, null otherwise. */
@@ -23,6 +25,7 @@ export const useExport = create<ExportState>(() => ({
   ready: false,
   frameTick: 0,
   recordingSince: null,
+  recordLimit: null,
   takeSeconds: null,
   progress: null,
   label: '',

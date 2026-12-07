@@ -38,8 +38,8 @@ export type Engine = {
   clearFluid: () => void
   /** Start recording a take: the picture as it is now, then every pointer event and setting. */
   startTake: () => void
-  /** Stop recording and return the take (null if nothing was recording). */
-  stopTake: () => Take | null
+  /** Stop recording and return the take (null if nothing was recording), at most `maxSeconds` long. */
+  stopTake: (maxSeconds?: number) => Take | null
   /** A take with no input: the next `seconds` of the piece from the picture as it is now. */
   clipTake: (seconds: number) => Take
   /** Free a take's GPU memory once it is no longer needed. */
@@ -1073,9 +1073,10 @@ export function createEngine(canvas: HTMLCanvasElement, params: Params): Engine 
     const sweep = Math.sin(seconds * 0.35) * 0.5 + 0.5
     return cursors.map((c, i) => {
       const s = (k: number) => seeded(60 + i * 13 + k)
-      // Steady speed: about a third of the frame per second, at least 220 CSS px/s,
-      // swelling gently but never dropping below ~85% of it.
-      const base = Math.max(minDim * 0.32, 220 * dpr)
+      // Steady speed: about half the frame per second, at least 380 CSS px/s, swelling
+      // gently but never dropping below ~85% of it. Fast enough that the wave behind each
+      // cursor is strong and its dark ring reads clearly.
+      const base = Math.max(minDim * 0.55, 380 * dpr)
       const speed = base * (1 + 0.15 * Math.sin(cursorClock * (0.3 + s(1) * 0.2) + s(2) * 6.283))
       // Smooth turning, different for each cursor.
       const turn =
@@ -1107,11 +1108,12 @@ export function createEngine(canvas: HTMLCanvasElement, params: Params): Engine 
       const click = cursorClock >= c.nextClick
       if (click) {
         c.clicks += 1
-        c.nextClick = cursorClock + 3 + seeded(80 + i * 17 + c.clicks) * 5
+        c.nextClick = cursorClock + 2 + seeded(80 + i * 17 + c.clicks) * 3
       }
       const speedN = clamp01(speed / (650 * speedScale))
-      let drive = Math.pow(speedN, 0.7) * (5 + params.strength * 9) * dt * 1.4
-      if (click) drive += (0.85 + params.strength * 0.5) * 1.3
+      // Cursors push the water harder than a hand does, so their ripples show.
+      let drive = Math.pow(speedN, 0.7) * (5 + params.strength * 9) * dt * 2.2
+      if (click) drive += (0.85 + params.strength * 0.5) * 1.5
       if (reduceMotion) drive *= 0.5
       const vx = reduceMotion ? 0 : (Math.cos(c.heading) * speed) / canvas.width
       const vy = reduceMotion ? 0 : (Math.sin(c.heading) * speed) / canvas.height
@@ -1488,13 +1490,14 @@ export function createEngine(canvas: HTMLCanvasElement, params: Params): Engine 
       if (recordingTake || exporting) return
       recordingTake = beginTake()
     },
-    stopTake() {
+    stopTake(maxSeconds) {
       const r = recordingTake
       if (!r) return null
       recordingTake = null
       const { startedAt, lastParams, ...rest } = r
       void lastParams
-      return { ...rest, duration: Math.max(1 / 60, (performance.now() - startedAt) / 1000) }
+      const elapsed = (performance.now() - startedAt) / 1000
+      return { ...rest, duration: Math.max(1 / 60, maxSeconds ? Math.min(elapsed, maxSeconds) : elapsed) }
     },
     clipTake(seconds) {
       const { startedAt, lastParams, ...rest } = beginTake()

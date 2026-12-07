@@ -4,12 +4,15 @@ import { clock, useElapsed, useExport } from '../exportState.ts'
 /** While recording: a pill in the top-left with the time and Stop, visible with the panel closed. */
 export function RecordingPill({ onStop }: { onStop: () => void }) {
   const since = useExport((s) => s.recordingSince)
+  const limit = useExport((s) => s.recordLimit)
   const elapsed = useElapsed(since)
   if (since == null) return null
+  // A set length counts down to 0:00; otherwise the time counts up.
+  const shown = limit ? clock(Math.ceil(Math.max(0, limit - elapsed))) : clock(elapsed)
   return (
     <div className="rec-pill" data-ui role="status" aria-live="polite">
       <span className="rec-dot" aria-hidden="true" />
-      <span className="rec-time">{clock(elapsed)}</span>
+      <span className="rec-time">{shown}</span>
       <button type="button" className="rec-stop" onClick={onStop}>
         Stop
       </button>

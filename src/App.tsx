@@ -107,6 +107,7 @@ export default function App() {
   }, [])
 
   const takeRef = useRef<Take | null>(null)
+  const recordTimer = useRef<number | undefined>(undefined)
   const abortRef = useRef<AbortController | null>(null)
 
   const actions: Actions = {
@@ -115,13 +116,18 @@ export default function App() {
       const engine = engineRef.current
       if (!engine || useExport.getState().progress != null) return
       engine.startTake()
-      useExport.setState({ recordingSince: performance.now(), message: null })
+      // A set length counts down and stops the recording itself; 0 runs until Stop.
+      const limit = useSettings.getState().clipSeconds || null
+      useExport.setState({ recordingSince: performance.now(), recordLimit: limit, message: null })
+      window.clearTimeout(recordTimer.current)
+      if (limit) recordTimer.current = window.setTimeout(() => actions.stopRecording(), limit * 1000)
     },
     stopRecording: () => {
       const engine = engineRef.current
       if (!engine) return
-      const take = engine.stopTake()
-      useExport.setState({ recordingSince: null })
+      window.clearTimeout(recordTimer.current)
+      const take = engine.stopTake(useExport.getState().recordLimit ?? undefined)
+      useExport.setState({ recordingSince: null, recordLimit: null })
       if (!take) return
       if (takeRef.current) engine.disposeTake(takeRef.current)
       takeRef.current = take
@@ -152,7 +158,7 @@ export default function App() {
           ext = 'png'
         } else {
           // The recorded take if there is one, otherwise a clip of the next few seconds.
-          const take = takeRef.current ?? (clip = engine.clipTake(s.clipSeconds))
+          const take = takeRef.current ?? (clip = engine.clipTake(s.clipSeconds || 10))
           if (s.exportFormat === 'mp4') {
             blob = await exportMp4(engine, take, s.exportSize, s.exportFps, job)
             ext = 'mp4'
