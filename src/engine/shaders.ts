@@ -122,6 +122,12 @@ uniform float uTilePx;
 uniform vec3 uInk;
 uniform vec3 uCrestInk;
 
+// Looking past the frame edge reads the edge itself: outside is empty, and treating it
+// as "no paint" made tiles along the frame shrink, split and leak away.
+vec2 inFrame(vec2 uv) {
+  return clamp(uv, uFrame.xy + uTexel * 0.5, uFrame.zw - uTexel * 0.5);
+}
+
 float hash21(vec2 p) {
   return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
 }
@@ -139,10 +145,10 @@ vec3 dyeOf(vec4 s) {
 vec4 advect(vec2 uv) {
   float tx = uTexel.x;
   float ty = uTexel.y;
-  float hL = texture(uFluid, uv - vec2(tx, 0.0)).r;
-  float hR = texture(uFluid, uv + vec2(tx, 0.0)).r;
-  float hD = texture(uFluid, uv - vec2(0.0, ty)).r;
-  float hU = texture(uFluid, uv + vec2(0.0, ty)).r;
+  float hL = texture(uFluid, inFrame(uv - vec2(tx, 0.0))).r;
+  float hR = texture(uFluid, inFrame(uv + vec2(tx, 0.0))).r;
+  float hD = texture(uFluid, inFrame(uv - vec2(0.0, ty))).r;
+  float hU = texture(uFluid, inFrame(uv + vec2(0.0, ty))).r;
   vec2 fromPtr = uv - uPointer;
   float pd = length(fromPtr);
   float local = exp(-(pd * pd) / (0.008 * 0.81));
@@ -153,8 +159,8 @@ vec4 advect(vec2 uv) {
   vec2 delta = flow * uDt * 2.4;
   vec2 src = clamp(uv - delta, vec2(0.002), vec2(0.998));
   vec2 dyeSrc = clamp(uv - delta * 1.1, vec2(0.002), vec2(0.998));
-  vec4 c = texture(uPresence, src);
-  vec4 dyeC = texture(uPresence, dyeSrc);
+  vec4 c = texture(uPresence, inFrame(src));
+  vec4 dyeC = texture(uPresence, inFrame(dyeSrc));
   vec3 acc = dyeOf(dyeC) * dyeC.r;
   float w = dyeC.r;
   vec2 o[4];
@@ -165,12 +171,12 @@ vec4 advect(vec2 uv) {
   float np = 0.0;
   float k = frames60();
   for (int i = 0; i < 4; i++) {
-    vec4 nb = texture(uPresence, src + o[i]);
+    vec4 nb = texture(uPresence, inFrame(src + o[i]));
     np += nb.r;
-    vec4 nearDye = texture(uPresence, dyeSrc + o[i]);
+    vec4 nearDye = texture(uPresence, inFrame(dyeSrc + o[i]));
     acc += dyeOf(nearDye) * nearDye.r * 0.066 * k;
     w += nearDye.r * 0.066 * k;
-    vec4 farDye = texture(uPresence, dyeSrc + o[i] * 3.0);
+    vec4 farDye = texture(uPresence, inFrame(dyeSrc + o[i] * 3.0));
     acc += dyeOf(farDye) * farDye.r * 0.04 * k;
     w += farDye.r * 0.04 * k;
   }
@@ -195,7 +201,7 @@ void main() {
   float a8 = 0.0;
   for (int i = 0; i < 8; i++) {
     float ang = float(i) * 0.7853982;
-    a8 += texture(uPresence, vUv + vec2(cos(ang), sin(ang)) * reach).r;
+    a8 += texture(uPresence, inFrame(vUv + vec2(cos(ang), sin(ang)) * reach)).r;
   }
   a8 *= 0.125;
   float rim = 1.0 - smoothstep(0.55, 0.97, a8 / max(s.r, 0.02));
@@ -205,11 +211,11 @@ void main() {
   p *= exp(-uLifeDt * (0.15 + rim * 5.0 + faint * 4.0)) * exp(-uLifeDt * pressure * 0.5);
   vec3 dye = s.gba;
 
-  float around = texture(uPresence, vUv).r;
-  around += texture(uPresence, vUv + vec2(uTexel.x * 3.0, 0.0)).r;
-  around += texture(uPresence, vUv - vec2(uTexel.x * 3.0, 0.0)).r;
-  around += texture(uPresence, vUv + vec2(0.0, uTexel.y * 3.0)).r;
-  around += texture(uPresence, vUv - vec2(0.0, uTexel.y * 3.0)).r;
+  float around = texture(uPresence, inFrame(vUv)).r;
+  around += texture(uPresence, inFrame(vUv + vec2(uTexel.x * 3.0, 0.0))).r;
+  around += texture(uPresence, inFrame(vUv - vec2(uTexel.x * 3.0, 0.0))).r;
+  around += texture(uPresence, inFrame(vUv + vec2(0.0, uTexel.y * 3.0))).r;
+  around += texture(uPresence, inFrame(vUv - vec2(0.0, uTexel.y * 3.0))).r;
   around *= 0.2;
   float room = mix(0.75, 1.0, 1.0 - smoothstep(0.45, 0.85, around)) * (1.0 - 0.85 * pressure);
 
@@ -221,9 +227,9 @@ void main() {
   float along = clamp(dot(pa, ba) / max(dot(ba, ba), 1e-8), 0.0, 1.0);
   float dist = length(pa - ba * along);
   float brush = exp(-(dist * dist) / max(uRadius * uRadius, 1e-5));
-  float h = texture(uFluid, vUv).r;
-  float hx = texture(uFluid, vUv + vec2(0.012, 0.0)).r - texture(uFluid, vUv - vec2(0.012, 0.0)).r;
-  float hy = texture(uFluid, vUv + vec2(0.0, 0.012)).r - texture(uFluid, vUv - vec2(0.0, 0.012)).r;
+  float h = texture(uFluid, inFrame(vUv)).r;
+  float hx = texture(uFluid, inFrame(vUv + vec2(0.012, 0.0))).r - texture(uFluid, inFrame(vUv - vec2(0.012, 0.0))).r;
+  float hy = texture(uFluid, inFrame(vUv + vec2(0.0, 0.012))).r - texture(uFluid, inFrame(vUv - vec2(0.0, 0.012))).r;
   float ring = smoothstep(0.035, 0.08, length(vec2(hx, hy))) * smoothstep(0.1, 0.24, abs(h));
   // One smooth brush, no random gating: strokes form round, liquid shapes whose
   // rims fall off gradually, and the per-tile pass turns that falloff into a graded rim.
@@ -260,6 +266,11 @@ uniform float uNoiseSpeed;
 uniform float uPattern;
 // The visible frame (x0, y0, x1, y1 in UV, y up).
 uniform vec4 uFrame;
+
+// Looking past the frame edge reads just inside it (outside is empty).
+vec2 inFrame(vec2 uv) {
+  return clamp(uv, uFrame.xy + vec2(0.0008), uFrame.zw - vec2(0.0008));
+}
 
 vec3 mod289(vec3 x) { return x - floor(x * (1.0 / 289.0)) * 289.0; }
 vec2 mod289(vec2 x) { return x - floor(x * (1.0 / 289.0)) * 289.0; }
@@ -352,8 +363,8 @@ float ridgedFbm(vec2 p) {
 vec2 fluidGrad(vec2 uv) {
   float dx = 0.007;
   float dy = 0.007;
-  float hx = texture(uFluid, uv + vec2(dx, 0.0)).r - texture(uFluid, uv - vec2(dx, 0.0)).r;
-  float hy = texture(uFluid, uv + vec2(0.0, dy)).r - texture(uFluid, uv - vec2(0.0, dy)).r;
+  float hx = texture(uFluid, inFrame(uv + vec2(dx, 0.0))).r - texture(uFluid, inFrame(uv - vec2(dx, 0.0))).r;
+  float hy = texture(uFluid, inFrame(uv + vec2(0.0, dy))).r - texture(uFluid, inFrame(uv - vec2(0.0, dy))).r;
   vec2 g = vec2(hx, hy);
   g *= smoothstep(0.002, 0.012, length(g));
   return g;
@@ -430,7 +441,7 @@ void main() {
   vec2 sid = floor(gl_FragCoord.xy);
   vec2 rest = uOrigin + (sid + 0.5) * (uTile * 0.5);
   vec2 cuv = rest / uResolution;
-  vec4 ink = texture(uPresence, cuv);
+  vec4 ink = texture(uPresence, inFrame(cuv));
   float seed = uSeed * 0.017;
 
   // Scale: a smooth function of how much paint is here, so a shape's rim is a band of
@@ -441,7 +452,8 @@ void main() {
   // Faint paint stays hidden, so a shape's rim is a narrow graded band rather than a
   // wide field of dots. Tiles then shrink evenly over the rest of their life.
   float life = pow(smoothstep(0.13, 0.38, shaped), 0.6);
-  float sc = life * born * edgeMask(cuv);
+  // No fade at the frame: tiles run full size to it and the display cuts them there.
+  float sc = life * born;
 
   // Colour: one flat colour per tile, read from a slowly flowing, marbled palette
   // field. Ripples drag that field, so tiles change colour as a wave passes and a
@@ -464,7 +476,7 @@ void main() {
   lab = mix(lab, ink.gba, uDyeMix * smoothstep(0.1, 0.5, ink.r));
 
   // Ripple ring: tiles darken as the travelling crest and the trough behind it pass.
-  float h = texture(uFluid, cuv).r;
+  float h = texture(uFluid, inFrame(cuv)).r;
   // The wave's slope and trough darken, its crest lifts a little: a clear, travelling
   // light-and-shadow ring rather than a faint tint.
   float shade = smoothstep(0.015, 0.075, length(g)) * 0.5 + smoothstep(0.03, 0.25, -h) * 0.35;
@@ -622,17 +634,13 @@ float rowEdge(float row, float col) {
   return y + clamp(push, -cap, cap);
 }
 
-/** Outside the frame: the surround, with a hairline edge and a soft shadow below it. */
+/** Outside the frame: the surround, with a hairline edge. */
 vec3 surroundAt(vec2 frag) {
   vec2 lo = uFrame.xy * uResolution;
   vec2 hi = uFrame.zw * uResolution;
   vec2 d2 = max(lo - frag, frag - hi);
   float d = length(max(d2, 0.0)) + min(max(d2.x, d2.y), 0.0);
   vec3 col = uSurround;
-  // Shadow falls a little below the frame (y is up, so shift the frame down).
-  vec2 sd2 = max(lo - vec2(0.0, 24.0 * uPx) - frag, frag - (hi - vec2(0.0, 24.0 * uPx)));
-  float sd = length(max(sd2, 0.0));
-  col *= 1.0 - 0.55 * uFramed * exp(-sd / (40.0 * uPx));
   float line = 1.0 - smoothstep(0.0, uPx, d);
   col = mix(col, vec3(1.0), 0.1 * uFramed * line);
   return col;
