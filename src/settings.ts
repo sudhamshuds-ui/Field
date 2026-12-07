@@ -52,9 +52,12 @@ export function presetColors(id: PaletteId, count = 8): string[] {
   })
 }
 
+/** Display names. The default palette's id stays 'reference' in code. */
+const PRESET_NAMES: Partial<Record<PaletteId, string>> = { reference: 'Dusk' }
+
 export const PRESETS: { id: PaletteId; name: string }[] = PALETTE_IDS.map((id) => ({
   id,
-  name: id[0].toUpperCase() + id.slice(1),
+  name: PRESET_NAMES[id] ?? id[0].toUpperCase() + id.slice(1),
 }))
 
 function defaults(): Settings {
