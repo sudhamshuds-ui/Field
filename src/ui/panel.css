@@ -1192,3 +1192,195 @@
     -webkit-backdrop-filter: none;
   }
 }
+
+/* ---- Export and record ------------------------------------------------------------ */
+
+.p-sub {
+  margin-top: 12px;
+  margin-bottom: 6px;
+}
+
+.p-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+  transform: none;
+}
+
+.p-rec {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  font-variant-numeric: tabular-nums;
+}
+
+.p-discard {
+  margin-left: 6px;
+}
+
+.p-msg {
+  color: var(--ink-2);
+}
+
+.rec-dot {
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: #ff453a;
+  box-shadow: 0 0 0 3px rgba(255, 69, 58, 0.22);
+  /* A slow, steady pulse: the only constant motion in the UI, and only while recording. */
+  animation: rec-pulse 1.6s ease-in-out infinite;
+}
+
+.rec-dot-idle {
+  animation: none;
+  box-shadow: none;
+}
+
+@keyframes rec-pulse {
+  50% {
+    opacity: 0.45;
+  }
+}
+
+/* Recording pill: top-left, clear of the corner menu button on phones. */
+.rec-pill {
+  position: fixed;
+  z-index: 6;
+  top: max(12px, env(safe-area-inset-top));
+  left: max(12px, env(safe-area-inset-left));
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 40px;
+  padding: 0 6px 0 14px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-radius: 999px;
+  background: rgba(22, 22, 28, 0.8);
+  backdrop-filter: blur(20px) saturate(160%);
+  -webkit-backdrop-filter: blur(20px) saturate(160%);
+  color: var(--ink);
+  font: 13px/1 system-ui, -apple-system, 'Segoe UI', sans-serif;
+  font-variant-numeric: tabular-nums;
+  transition:
+    opacity 200ms var(--ease-out),
+    transform 200ms var(--ease-out);
+
+  @starting-style {
+    opacity: 0;
+    transform: translateY(-6px);
+  }
+}
+
+.rec-stop {
+  height: 30px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--fill-2);
+  color: var(--ink);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+  transition: transform 160ms var(--ease-out);
+}
+
+.rec-stop:active {
+  transform: scale(0.96);
+}
+
+/* While an export renders, the canvas works off screen at the export size: cover it. */
+.render-overlay {
+  position: fixed;
+  z-index: 30;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: rgba(6, 6, 9, 0.82);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+  transition: opacity 200ms var(--ease-out);
+
+  @starting-style {
+    opacity: 0;
+  }
+}
+
+.render-card {
+  width: min(320px, 100%);
+  padding: 18px;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: var(--pop-bg);
+  color: var(--ink);
+  font: 14px/1.35 system-ui, -apple-system, 'Segoe UI', sans-serif;
+}
+
+.render-row {
+  display: flex;
+  justify-content: space-between;
+  margin-bottom: 12px;
+}
+
+.render-pct {
+  color: var(--ink-2);
+  font-variant-numeric: tabular-nums;
+}
+
+.render-bar {
+  height: 4px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--fill-2);
+}
+
+/* Progress moves by transform only; it follows the render, so no transition. */
+.render-bar span {
+  display: block;
+  height: 100%;
+  background: var(--ink);
+  transform-origin: 0 50%;
+}
+
+.toast {
+  position: fixed;
+  z-index: 30;
+  left: 50%;
+  bottom: max(20px, env(safe-area-inset-bottom));
+  padding: 10px 16px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--pop-bg);
+  color: var(--ink);
+  font: 13px/1.2 system-ui, -apple-system, 'Segoe UI', sans-serif;
+  transform: translateX(-50%);
+  transition:
+    opacity 200ms var(--ease-out),
+    transform 200ms var(--ease-out);
+
+  @starting-style {
+    opacity: 0;
+    transform: translate(-50%, 8px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .rec-dot {
+    animation: none;
+  }
+  .rec-pill,
+  .toast {
+    @starting-style {
+      transform: none;
+    }
+  }
+  .toast {
+    @starting-style {
+      transform: translateX(-50%);
+    }
+  }
+}

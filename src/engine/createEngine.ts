@@ -25,27 +25,32 @@ import {
   type TextureDataType,
 } from 'three'
 import { colorToRgb } from '../lib/color.ts'
-import { download, stamp } from '../lib/download.ts'
-import { PALETTES, type Params } from '../params.ts'
+import { PALETTES, copyParams, type Params } from '../params.ts'
 import { srgbToOklab } from '../lib/color.ts'
 import { GlyphAtlas, SLOT_COUNT, SYMBOL_BASE, SYMBOL_COUNT } from './glyphAtlas.ts'
 import { CELL_FRAG, COPY_FRAG, COVERAGE_FRAG, DISPLAY_FRAG, PRESENCE_FRAG, SIM_FRAG, VERT, WARP_FRAG } from './shaders.ts'
 
 export type Engine = {
   canvas: HTMLCanvasElement
-  readonly recording: boolean
   dispose: () => void
   setMedia: (file: File) => Promise<void>
   clearMedia: () => void
   clearFluid: () => void
-  snapshot: (width: number, height: number) => Promise<Blob>
-  startRecording: (
-    width: number,
-    height: number,
-    seconds: number,
-    onTick: (secondsLeft: number) => void,
-  ) => Promise<void>
-  stopRecording: () => void
+  /** Start recording a take: the picture as it is now, then every pointer event and setting. */
+  startTake: () => void
+  /** Stop recording and return the take (null if nothing was recording). */
+  stopTake: () => Take | null
+  /** A take with no input: the next `seconds` of the piece from the picture as it is now. */
+  clipTake: (seconds: number) => Take
+  /** Free a take's GPU memory once it is no longer needed. */
+  disposeTake: (take: Take) => void
+  /** The frame's size in CSS pixels (export sizes follow its aspect). */
+  frameSize: () => { width: number; height: number }
+  /**
+   * Render a take frame by frame on a fixed clock, at the given size, handing each frame to
+   * onFrame straight after it is drawn. The live view pauses meanwhile and resumes after.
+   */
+  renderTake: (take: Take, options: RenderOptions) => Promise<void>
   setFpsListener: (fn: (fps: number) => void) => void
   /**
    * Where the piece shows, in CSS pixels from the canvas's top left, and whether it is a
@@ -57,6 +62,53 @@ export type Engine = {
 }
 
 export type FrameRect = { left: number; top: number; width: number; height: number }
+
+/** One recorded input: pointer positions are relative to the frame (0..1, y up). */
+export type TakeEvent =
+  | { t: number; kind: 'move' | 'down'; u: number; v: number }
+  | { t: number; kind: 'up' | 'leave' }
+  | { t: number; kind: 'params'; params: Params }
+
+/** A recorded (or clipped) stretch of the piece, ready to render at any size. */
+export type Take = {
+  /** The picture at the start (GPU state, owned by the engine). */
+  start: SimState
+  events: TakeEvent[]
+  startParams: Params
+  /** Engine clock (ms) at the start, so the slow noise drift carries on seamlessly. */
+  startNow: number
+  /** Seconds. */
+  duration: number
+  /** The frame's CSS size and the screen's CSS-to-device ratio when it was taken. */
+  frameCssW: number
+  frameCssH: number
+  liveDpr: number
+}
+
+export type RenderOptions = {
+  width: number
+  height: number
+  fps: number
+  /** Called straight after each frame is drawn: read the canvas before awaiting anything. */
+  onFrame: (canvas: HTMLCanvasElement, index: number, timestampUs: number) => void | Promise<void>
+  onProgress?: (done: number) => void
+  signal?: AbortSignal
+}
+
+/** An auto cursor: position in the frame (0..1), heading, and its click schedule. */
+type Cursor = { x: number; y: number; heading: number; nextClick: number; clicks: number; prevKey: string; pu: number; pv: number }
+
+/** The simulation at a moment, mapped to its frame, plus the CPU state that goes with it. */
+type SimState = {
+  rt: WebGLRenderTarget
+  pr: WebGLRenderTarget
+  warp: WebGLRenderTarget
+  cursors: Cursor[]
+  cursorClock: number
+  cursorSeed: number
+  idleFor: number
+  stir: number
+}
 /** Duration in ms and an easing: time 0..1 to progress 0..1. */
 export type FrameMotion = { duration: number; ease: (x: number) => number }
 
@@ -136,13 +188,6 @@ function matchPhase(ease: (x: number) => number, speed: number, distance: number
   return (lo + hi) / 2
 }
 
-export function exportSize(preset: Params['exportPreset'], canvas: HTMLCanvasElement): { w: number; h: number } {
-  if (preset === '1920x1080') return { w: 1920, h: 1080 }
-  if (preset === '1080x1920') return { w: 1080, h: 1920 }
-  if (preset === '1080x1080') return { w: 1080, h: 1080 }
-  if (preset === '1280x720') return { w: 1280, h: 720 }
-  return { w: Math.max(2, canvas.width), h: Math.max(2, canvas.height) }
-}
 
 export function createEngine(canvas: HTMLCanvasElement, params: Params): Engine {
   const renderer = new WebGLRenderer({
@@ -448,14 +493,23 @@ export function createEngine(canvas: HTMLCanvasElement, params: Params): Engine 
   let mediaUrl: string | null = null
   let disposed = false
   let paused = false
-  let recording = false
-  let recorder: MediaRecorder | null = null
-  let afterRender: (() => void) | null = null
+  /** True while a take renders: the live loop, pointer input and resizes stand aside. */
+  let exporting = false
+  /** CSS px to canvas px. Null: the screen's own ratio. Set while exporting at another size. */
+  let pxScale: number | null = null
+  /** Pointer speeds are in canvas px; while exporting this keeps them equal to the screen's. */
+  let speedScale = 1
+  /** The engine clock for the frame being drawn (ms): rAF time live, a fixed step when exporting. */
+  let frameNow = performance.now()
   let fpsListener: (fps: number) => void = () => {}
   let frames = 0
   let fpsStamp = performance.now()
   let lastTime = performance.now()
   const t0 = performance.now()
+
+  function cssPx() {
+    return pxScale ?? canvas.width / Math.max(1, canvas.clientWidth || canvas.width)
+  }
 
   function makeTarget(width: number, height: number, type: TextureDataType, nearest = false) {
     const rt = new WebGLRenderTarget(width, height, {
@@ -601,14 +655,10 @@ export function createEngine(canvas: HTMLCanvasElement, params: Params): Engine 
     }
   }
 
-  function applyExportSize(width: number, height: number) {
-    renderer.setPixelRatio(1)
-    renderer.setSize(width, height, false)
-    resizeSim(width, height)
-  }
+
 
   function updateGrid(viewW: number, viewH: number) {
-    const dpr = viewW / Math.max(1, canvas.clientWidth || viewW)
+    const dpr = cssPx()
     const tile = Math.max(4, params.tileSize * dpr)
     viewUniforms.uTile.value = tile
     viewUniforms.uOrigin.value.set(0, 0)
@@ -619,7 +669,7 @@ export function createEngine(canvas: HTMLCanvasElement, params: Params): Engine 
   function updateUniforms(now: number) {
     const viewW = canvas.width
     const viewH = canvas.height
-    const dpr = viewW / Math.max(1, canvas.clientWidth || viewW)
+    const dpr = cssPx()
     updateGrid(viewW, viewH)
     atlas.sync()
     viewUniforms.uResolution.value.set(viewW, viewH)
@@ -698,7 +748,7 @@ export function createEngine(canvas: HTMLCanvasElement, params: Params): Engine 
     simUniforms.uBlur.value = 0.045
     // Brush size scales the ripple source too (1.0 at the default 0.42).
     simUniforms.uRadius.value = (0.016 + smooth * 0.008) * (0.6 + params.reveal * 0.95)
-    simUniforms.uTime.value = (performance.now() - t0) / 1000
+    simUniforms.uTime.value = (frameNow - t0) / 1000
     simUniforms.uResolution.value.set(canvas.width, canvas.height)
     simUniforms.uTexel.value.set(1 / simW, 1 / simH)
 
@@ -756,22 +806,22 @@ export function createEngine(canvas: HTMLCanvasElement, params: Params): Engine 
   /** Your pointer's stroke this frame, or null when it adds nothing. */
   function userStroke(dt: number): Stroke | null {
     pointer.speed *= Math.pow(0.5, dt / 0.22)
-    if (pointer.speed < 30) pointer.speed = 0
+    if (pointer.speed < 30 * speedScale) pointer.speed = 0
     const u = pointer.x / canvas.width
     const v = pointer.y / canvas.height
     const u0 = hasPrev ? prevU : u
     const v0 = hasPrev ? prevV : v
     // Moving means a real move in the last few frames, faster than ~120 CSS px/s.
     // Measured per second, not per frame, so 60 Hz and 120 Hz screens agree.
-    const dpr = canvas.width / Math.max(1, canvas.clientWidth || canvas.width)
-    const recent = pointer.movedThisFrame || performance.now() - pointer.movedAt < 45
+    const dpr = cssPx()
+    const recent = pointer.movedThisFrame || frameNow - pointer.movedAt < 45
     const moving = pointer.inside && recent && pointer.speed / Math.max(dpr, 0.5) > 120
     const clicking = pointer.click > 0
     const burst = moving && idleFor > 0.35
     if (!moving && !clicking) idleFor += dt
     else idleFor = 0
-    const speedN = clamp01(pointer.speed / 650)
-    const accelN = clamp01(pointer.accel / 9000)
+    const speedN = clamp01(pointer.speed / (650 * speedScale))
+    const accelN = clamp01(pointer.accel / (9000 * speedScale))
     let paint = 0
     let wave = 0
     if (moving) {
@@ -781,7 +831,7 @@ export function createEngine(canvas: HTMLCanvasElement, params: Params): Engine 
       wave = (clicking ? 0.7 : 0.38) + params.strength * 0.2
     }
     let drive = 0
-    if (pointer.inside && pointer.speed > 40) drive += Math.pow(speedN, 0.7) * (5 + params.strength * 9) * dt * 1.4
+    if (pointer.inside && pointer.speed > 40 * speedScale) drive += Math.pow(speedN, 0.7) * (5 + params.strength * 9) * dt * 1.4
     if (clicking) drive += (0.85 + params.strength * 0.5) * 1.3
     if (reduceMotion) drive *= 0.5
     // The cursor's push on nearby tiles comes in fast and eases out over ~120 ms once
@@ -791,7 +841,7 @@ export function createEngine(canvas: HTMLCanvasElement, params: Params): Engine 
     stir += (stirTarget - stir) * (1 - Math.exp(-dt / tau))
     if (stir < 0.001) stir = 0
     if (paint === 0 && drive === 0 && stir === 0) return null
-    const seconds = (performance.now() - t0) / 1000
+    const seconds = (frameNow - t0) / 1000
     const sweep = Math.sin(seconds * 0.35) * 0.5 + 0.5
     return {
       u0,
@@ -826,7 +876,7 @@ export function createEngine(canvas: HTMLCanvasElement, params: Params): Engine 
       writeInk(presUniforms.uSegCrest.value[i], s.inkT + 0.14)
     })
     presUniforms.uSeed.value = params.noiseSeed
-    presUniforms.uTime.value = (performance.now() - t0) / 1000
+    presUniforms.uTime.value = (frameNow - t0) / 1000
     presUniforms.uTexel.value.set(1 / simW, 1 / simH)
     presUniforms.uResolution.value.set(canvas.width, canvas.height)
     presUniforms.uFluid.value = rtA.texture
@@ -859,7 +909,7 @@ export function createEngine(canvas: HTMLCanvasElement, params: Params): Engine 
   }
 
   function stepFrame(now: number) {
-    viewUniforms.uPx.value = canvas.width / Math.max(1, canvas.clientWidth)
+    viewUniforms.uPx.value = cssPx()
     if (!frame.ease) return
     const k = Math.min(1, (now - frame.t0) / Math.max(1, frame.duration))
     const e = frame.ease(k)
@@ -872,7 +922,9 @@ export function createEngine(canvas: HTMLCanvasElement, params: Params): Engine 
     const dt = Math.min(0.2, rawDt)
     const lifeDt = Math.min(0.5, rawDt)
     lastTime = now
+    frameNow = now
     if (canvas.width < 2 || canvas.height < 2) return
+    if (recordingTake) noteParams()
     updateUniforms(now)
     stepFrame(now)
     settleVelocity(now, dt)
@@ -893,7 +945,6 @@ export function createEngine(canvas: HTMLCanvasElement, params: Params): Engine 
     pointer.movedThisFrame = false
     renderer.setRenderTarget(null)
     renderer.render(viewScene, camera)
-    afterRender?.()
     frames += 1
     if (now - fpsStamp > 500) {
       fpsListener((frames * 1000) / (now - fpsStamp))
@@ -920,12 +971,14 @@ export function createEngine(canvas: HTMLCanvasElement, params: Params): Engine 
   function onPointer(event: PointerEvent, click: boolean) {
     const target = event.target as HTMLElement | null
     // Controls (either panel, its popovers, any form field) never paint.
+    if (exporting) return
     if (target?.closest('button, input, select, textarea, [data-ui], [class*="leva-"]')) return
     const rect = canvas.getBoundingClientRect()
     const scaleX = canvas.width / Math.max(1, rect.width)
     const scaleY = canvas.height / Math.max(1, rect.height)
     const x = (event.clientX - rect.left) * scaleX
     const y = (rect.bottom - event.clientY) * scaleY
+    recordPointer(click ? 'down' : 'move', x, y)
     feedPointer(x, y, performance.now(), click, event.buttons)
   }
 
@@ -973,7 +1026,6 @@ export function createEngine(canvas: HTMLCanvasElement, params: Params): Engine 
   // speed (never slowing to a stop, so it always paints) and a heading that turns
   // smoothly, curving away from the frame edges. They click now and then, and they run
   // alongside your own pointer.
-  type Cursor = { x: number; y: number; heading: number; nextClick: number; clicks: number; prevKey: string; pu: number; pv: number }
   const cursors: Cursor[] = []
   let cursorSeed = NaN
   let cursorClock = 0
@@ -988,7 +1040,7 @@ export function createEngine(canvas: HTMLCanvasElement, params: Params): Engine 
   }
 
   function stepCursors(dt: number): Stroke[] {
-    const want = params.auto && !document.hidden ? Math.max(1, Math.min(MAX_CURSORS, Math.round(params.cursors))) : 0
+    const want = params.auto && (exporting || !document.hidden) ? Math.max(1, Math.min(MAX_CURSORS, Math.round(params.cursors))) : 0
     if (cursorSeed !== params.noiseSeed) {
       cursors.length = 0
       cursorSeed = params.noiseSeed
@@ -1014,10 +1066,10 @@ export function createEngine(canvas: HTMLCanvasElement, params: Params): Engine 
     const [tx0, ty0, tx1, ty1] = frame.to
     const fw = Math.max(1, (tx1 - tx0) * canvas.width)
     const fh = Math.max(1, (ty1 - ty0) * canvas.height)
-    const dpr = canvas.width / Math.max(1, canvas.clientWidth || canvas.width)
+    const dpr = cssPx()
     const minDim = Math.min(fw, fh)
     const key = frameKey()
-    const seconds = (performance.now() - t0) / 1000
+    const seconds = (frameNow - t0) / 1000
     const sweep = Math.sin(seconds * 0.35) * 0.5 + 0.5
     return cursors.map((c, i) => {
       const s = (k: number) => seeded(60 + i * 13 + k)
@@ -1057,7 +1109,7 @@ export function createEngine(canvas: HTMLCanvasElement, params: Params): Engine 
         c.clicks += 1
         c.nextClick = cursorClock + 3 + seeded(80 + i * 17 + c.clicks) * 5
       }
-      const speedN = clamp01(speed / 650)
+      const speedN = clamp01(speed / (650 * speedScale))
       let drive = Math.pow(speedN, 0.7) * (5 + params.strength * 9) * dt * 1.4
       if (click) drive += (0.85 + params.strength * 0.5) * 1.3
       if (reduceMotion) drive *= 0.5
@@ -1096,8 +1148,181 @@ export function createEngine(canvas: HTMLCanvasElement, params: Params): Engine 
   }
 
   function onLeave() {
+    if (exporting) return
+    recordPointer('leave')
     pointer.inside = false
     releasePointer()
+  }
+
+  // ---- Takes: record, capture, and render frame by frame ---------------------------
+
+  type Recording = Omit<Take, 'duration'> & { startedAt: number; lastParams: string }
+  let recordingTake: Recording | null = null
+
+  function recordPointer(kind: 'move' | 'down' | 'up' | 'leave', x = 0, y = 0) {
+    const r = recordingTake
+    if (!r) return
+    const t = (performance.now() - r.startedAt) / 1000
+    if (kind === 'up' || kind === 'leave') {
+      r.events.push({ t, kind })
+      return
+    }
+    const u = (x / canvas.width - frameVec.x) / Math.max(1e-6, frameVec.z - frameVec.x)
+    const v = (y / canvas.height - frameVec.y) / Math.max(1e-6, frameVec.w - frameVec.y)
+    r.events.push({ t, kind, u, v })
+  }
+
+  /** While recording, any change to the settings is noted with its time. */
+  function noteParams() {
+    const r = recordingTake
+    if (!r) return
+    const key = JSON.stringify(params)
+    if (key === r.lastParams) return
+    r.lastParams = key
+    r.events.push({ t: (performance.now() - r.startedAt) / 1000, kind: 'params', params: JSON.parse(key) as Params })
+  }
+
+  /** Simulation buffer size for an aspect (long side 640), as resizeSim picks it. */
+  function simSizeFor(aspect: number): [number, number] {
+    const long = 640
+    return aspect >= 1 ? [long, Math.max(64, Math.round(long / aspect))] : [Math.max(64, Math.round(long * aspect)), long]
+  }
+
+  /** Copy the frame's part of the simulation into buffers of its own, plus the CPU state. */
+  function captureState(): SimState {
+    const fx = frameVec.z - frameVec.x
+    const fy = frameVec.w - frameVec.y
+    const [w, h] = simSizeFor((fx * canvas.width) / Math.max(1, fy * canvas.height))
+    const type = rtA.texture.type
+    const state: SimState = {
+      rt: makeTarget(w, h, type),
+      pr: makeTarget(w, h, type),
+      warp: makeTarget(w, h, type),
+      cursors: cursors.map((c) => ({ ...c })),
+      cursorClock,
+      cursorSeed,
+      idleFor,
+      stir,
+    }
+    const map: ScreenMap = { scale: [fx, fy], offset: [frameVec.x, frameVec.y] }
+    carry(rtA, state.rt, map)
+    carry(prA, state.pr, map)
+    carry(warpA, state.warp, map)
+    return state
+  }
+
+  /** Put a captured state back, into the frame as it is now. */
+  function loadState(state: SimState) {
+    const fx = Math.max(1e-6, frameVec.z - frameVec.x)
+    const fy = Math.max(1e-6, frameVec.w - frameVec.y)
+    const map: ScreenMap = { scale: [1 / fx, 1 / fy], offset: [-frameVec.x / fx, -frameVec.y / fy] }
+    carry(state.rt, rtA, map)
+    carry(state.pr, prA, map)
+    carry(state.warp, warpA, map)
+    cursors.length = 0
+    cursors.push(...state.cursors.map((c) => ({ ...c, prevKey: '' })))
+    cursorClock = state.cursorClock
+    cursorSeed = state.cursorSeed
+    idleFor = state.idleFor
+    stir = state.stir
+  }
+
+  function disposeState(state: SimState) {
+    state.rt.dispose()
+    state.pr.dispose()
+    state.warp.dispose()
+  }
+
+  function beginTake(): Recording {
+    const size = frameCss()
+    return {
+      start: captureState(),
+      events: [],
+      startParams: JSON.parse(JSON.stringify(params)) as Params,
+      startNow: frameNow,
+      frameCssW: size.width,
+      frameCssH: size.height,
+      liveDpr: cssPx(),
+      startedAt: performance.now(),
+      lastParams: JSON.stringify(params),
+    }
+  }
+
+  function frameCss() {
+    const [x0, y0, x1, y1] = frame.to
+    return { width: (x1 - x0) * canvas.clientWidth, height: (y1 - y0) * canvas.clientHeight }
+  }
+
+  function applyEvent(e: TakeEvent, startNow: number) {
+    if (e.kind === 'params') {
+      copyParams(e.params, params)
+      return
+    }
+    if (!('u' in e)) {
+      // up or leave
+      if (e.kind === 'leave') pointer.inside = false
+      releasePointer()
+      return
+    }
+    feedPointer(e.u * canvas.width, e.v * canvas.height, startNow + e.t * 1000, e.kind === 'down', e.kind === 'down' ? 1 : 0)
+  }
+
+  async function renderTake(take: Take, o: RenderOptions) {
+    if (exporting) throw new Error('Already exporting.')
+    exporting = true
+    paused = true
+    const live = captureState()
+    const liveParams = JSON.parse(JSON.stringify(params)) as Params
+    const liveFrame = { cur: frame.cur.slice() as typeof frame.cur, to: frame.to.slice() as typeof frame.to }
+    const livePointer = { ...pointer }
+    try {
+      renderer.setPixelRatio(1)
+      renderer.setSize(o.width, o.height, false)
+      resizeSim(o.width, o.height)
+      const full: typeof frame.cur = [0, 0, 1, 1, 0]
+      frame.ease = null
+      frame.from = full
+      frame.to = full
+      applyFrame(full)
+      pxScale = o.height / Math.max(1, take.frameCssH)
+      speedScale = pxScale / Math.max(0.5, take.liveDpr)
+      copyParams(take.startParams, params)
+      loadState(take.start)
+      releasePointer()
+      pointer.inside = false
+      const count = Math.max(1, Math.round(take.duration * o.fps))
+      const step = 1000 / o.fps
+      lastTime = take.startNow - step
+      let next = 0
+      for (let i = 0; i < count; i++) {
+        if (o.signal?.aborted) throw new DOMException('Export cancelled.', 'AbortError')
+        const t = i / o.fps
+        while (next < take.events.length && take.events[next].t <= t) applyEvent(take.events[next++], take.startNow)
+        renderFrame(take.startNow + t * 1000)
+        // Straight after the draw: the drawing buffer is not preserved past this task.
+        await o.onFrame(canvas, i, Math.round(t * 1e6))
+        o.onProgress?.((i + 1) / count)
+        // Let the page breathe (progress, cancel) without stalling the render.
+        if (i % 2 === 1) await new Promise((r) => setTimeout(r, 0))
+      }
+    } finally {
+      pxScale = null
+      speedScale = 1
+      copyParams(liveParams, params)
+      exporting = false
+      applyView()
+      frame.ease = null
+      frame.from = liveFrame.to
+      frame.to = liveFrame.to
+      applyFrame(liveFrame.cur)
+      loadState(live)
+      disposeState(live)
+      Object.assign(pointer, livePointer)
+      releasePointer()
+      pointer.inside = false
+      lastTime = performance.now()
+      paused = false
+    }
   }
 
   /** Only the frame paints: the surround, the panel and anything else count as outside. */
@@ -1118,7 +1343,11 @@ export function createEngine(canvas: HTMLCanvasElement, params: Params): Engine 
     }
     onPointer(event, false)
   }
-  const pointerUp = () => releasePointer()
+  const pointerUp = () => {
+    if (exporting) return
+    recordPointer('up')
+    releasePointer()
+  }
   const blockTouch = (event: TouchEvent) => {
     if (event.cancelable) event.preventDefault()
   }
@@ -1132,7 +1361,7 @@ export function createEngine(canvas: HTMLCanvasElement, params: Params): Engine 
   canvas.addEventListener('touchend', pointerUp)
   canvas.addEventListener('touchcancel', pointerUp)
   const onResize = () => {
-    if (recording || paused) return
+    if (exporting) return
     applyView()
   }
   window.addEventListener('resize', onResize)
@@ -1204,24 +1433,12 @@ export function createEngine(canvas: HTMLCanvasElement, params: Params): Engine 
     viewUniforms.uHasMedia.value = 1
   }
 
-  function stopRecording() {
-    afterRender = null
-    if (recorder && recorder.state !== 'inactive') recorder.stop()
-    recorder = null
-    if (recording) {
-      recording = false
-      applyView()
-    }
-  }
-
   const engine: Engine = {
     canvas,
-    get recording() {
-      return recording
-    },
     dispose() {
       disposed = true
-      stopRecording()
+      if (recordingTake) disposeState(recordingTake.start)
+      recordingTake = null
       window.removeEventListener('pointerdown', pointerDown)
       window.removeEventListener('pointermove', pointerMove)
       window.removeEventListener('pointerup', pointerUp)
@@ -1267,72 +1484,29 @@ export function createEngine(canvas: HTMLCanvasElement, params: Params): Engine 
       clearTarget(warpB)
       idleFor = 1
     },
-    snapshot(width, height) {
-      paused = true
-      applyExportSize(width, height)
-      renderFrame(performance.now())
-      const out = document.createElement('canvas')
-      out.width = width
-      out.height = height
-      const ctx = out.getContext('2d')
-      if (!ctx) {
-        paused = false
-        applyView()
-        return Promise.reject(new Error('Could not export PNG.'))
-      }
-      ctx.drawImage(canvas, 0, 0)
-      applyView()
-      paused = false
-      return new Promise((resolve, reject) => {
-        out.toBlob((blob) => (blob ? resolve(blob) : reject(new Error('Could not export PNG.'))), 'image/png')
-      })
+    startTake() {
+      if (recordingTake || exporting) return
+      recordingTake = beginTake()
     },
-    startRecording(width, height, seconds, onTick) {
-      if (recording) stopRecording()
-      applyExportSize(width, height)
-      recording = true
-      const out = document.createElement('canvas')
-      out.width = width
-      out.height = height
-      const ctx = out.getContext('2d')
-      if (!ctx || typeof out.captureStream !== 'function') {
-        recording = false
-        applyView()
-        return Promise.reject(new Error('This browser cannot record the canvas.'))
-      }
-      const mime = pickMime()
-      const stream = out.captureStream(60)
-      const rec = new MediaRecorder(stream, mime ? { mimeType: mime, videoBitsPerSecond: 12_000_000 } : undefined)
-      const chunks: Blob[] = []
-      rec.ondataavailable = (event) => {
-        if (event.data.size > 0) chunks.push(event.data)
-      }
-      const done = new Promise<void>((resolve, reject) => {
-        rec.onstop = () => {
-          const type = (mime || 'video/webm').split(';')[0] || 'video/webm'
-          const ext = type.includes('mp4') ? 'mp4' : 'webm'
-          download(new Blob(chunks, { type }), `field-${stamp()}.${ext}`)
-          resolve()
-        }
-        rec.onerror = () => reject(new Error('Recording failed.'))
-      })
-      rec.start(250)
-      recorder = rec
-      const started = performance.now()
-      let shown = -1
-      afterRender = () => {
-        ctx.drawImage(canvas, 0, 0)
-        const left = Math.max(0, seconds - (performance.now() - started) / 1000)
-        const bucket = Math.ceil(left * 10) / 10
-        if (bucket !== shown) {
-          shown = bucket
-          onTick(left)
-        }
-        if (left <= 0) stopRecording()
-      }
-      return done
+    stopTake() {
+      const r = recordingTake
+      if (!r) return null
+      recordingTake = null
+      const { startedAt, lastParams, ...rest } = r
+      void lastParams
+      return { ...rest, duration: Math.max(1 / 60, (performance.now() - startedAt) / 1000) }
     },
-    stopRecording,
+    clipTake(seconds) {
+      const { startedAt, lastParams, ...rest } = beginTake()
+      void startedAt
+      void lastParams
+      return { ...rest, duration: seconds }
+    },
+    disposeTake(take) {
+      disposeState(take.start)
+    },
+    frameSize: () => frameCss(),
+    renderTake,
     setFrame(rect, framed, motion) {
       const cw = Math.max(1, canvas.clientWidth)
       const ch = Math.max(1, canvas.clientHeight)
@@ -1420,14 +1594,3 @@ function clamp01(n: number) {
   return Math.min(1, Math.max(0, n))
 }
 
-function pickMime(): string {
-  if (typeof MediaRecorder === 'undefined') return ''
-  const types = [
-    'video/mp4;codecs=avc1.42E01E',
-    'video/mp4',
-    'video/webm;codecs=vp9',
-    'video/webm;codecs=vp8',
-    'video/webm',
-  ]
-  return types.find((type) => MediaRecorder.isTypeSupported(type)) ?? ''
-}

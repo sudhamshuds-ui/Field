@@ -1,15 +1,26 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
-import { createEngine, type Engine, type FrameMotion, type FrameRect } from './engine/createEngine.ts'
+import { createEngine, type Engine, type FrameMotion, type FrameRect, type Take } from './engine/createEngine.ts'
 import { createDefaultParams, type Params } from './params.ts'
 import { NARROW_QUERY, aspectRatio, useSettings } from './settings.ts'
 import { download, stamp } from './lib/download.ts'
 import { fieldEase } from './lib/easing.ts'
+import { exportDimensions, exportFrames, exportMp4, exportPng, type ExportSize } from './lib/exporters.ts'
+import { useExport } from './exportState.ts'
+import { RecordingPill, RenderOverlay } from './ui/ExportOverlays.tsx'
 import { Panel } from './ui/Panel.tsx'
 
 export type Actions = {
-  /** Resolves once the file has been handed to the browser. */
-  savePng: () => Promise<void>
   toggleFullscreen: () => void
+  /** Start recording a take (the picture now, then every gesture and setting). */
+  startRecording: () => void
+  stopRecording: () => void
+  /** Drop the recorded take; exports go back to clips. */
+  discardTake: () => void
+  /** Export with the current Export settings: PNG, MP4 or frames. */
+  runExport: () => Promise<void>
+  cancelExport: () => void
+  /** Pixel size an export would have, for the label under Size. */
+  dimensions: (size: ExportSize) => { width: number; height: number } | null
 }
 
 /** Room left around a fixed-ratio canvas so its edge reads against the surround. */
@@ -49,6 +60,7 @@ export default function App() {
     if (!canvas) return
     try {
       engineRef.current = createEngine(canvas, paramsRef.current)
+      useExport.setState({ ready: true })
     } catch (error) {
       // The canvas never started, so there is nothing to clean up.
       queueMicrotask(() => setBootError(error instanceof Error ? error.message : 'Could not start the graphics.'))
@@ -79,6 +91,7 @@ export default function App() {
     }
     prev.current = { aspect, panelOpen, first: false }
     engine.setFrame(rect, ratio != null, motion)
+    useExport.setState((x) => ({ frameTick: x.frameTick + 1 }))
   }, [aspect, panelOpen, panelInstant, viewport])
 
   useEffect(() => {
@@ -93,13 +106,75 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKey)
   }, [])
 
+  const takeRef = useRef<Take | null>(null)
+  const abortRef = useRef<AbortController | null>(null)
+
   const actions: Actions = {
-    savePng: async () => {
-      const engine = engineRef.current
-      if (!engine) throw new Error('Not ready')
-      download(await engine.snapshotFrame(), `field-${stamp()}.png`)
-    },
     toggleFullscreen: () => void toggleFullscreen(),
+    startRecording: () => {
+      const engine = engineRef.current
+      if (!engine || useExport.getState().progress != null) return
+      engine.startTake()
+      useExport.setState({ recordingSince: performance.now(), message: null })
+    },
+    stopRecording: () => {
+      const engine = engineRef.current
+      if (!engine) return
+      const take = engine.stopTake()
+      useExport.setState({ recordingSince: null })
+      if (!take) return
+      if (takeRef.current) engine.disposeTake(takeRef.current)
+      takeRef.current = take
+      useExport.setState({ takeSeconds: take.duration })
+    },
+    discardTake: () => {
+      const engine = engineRef.current
+      if (engine && takeRef.current) engine.disposeTake(takeRef.current)
+      takeRef.current = null
+      useExport.setState({ takeSeconds: null })
+    },
+    runExport: async () => {
+      const engine = engineRef.current
+      if (!engine || useExport.getState().progress != null) return
+      if (useExport.getState().recordingSince != null) actions.stopRecording()
+      const s = useSettings.getState()
+      const ac = new AbortController()
+      abortRef.current = ac
+      const label = s.exportFormat === 'png' ? 'PNG' : s.exportFormat === 'mp4' ? 'MP4' : 'frames'
+      useExport.setState({ progress: 0, label, message: null })
+      const job = { signal: ac.signal, onProgress: (p: number) => useExport.setState({ progress: p }) }
+      let clip: Take | null = null
+      try {
+        let blob: Blob
+        let ext: string
+        if (s.exportFormat === 'png') {
+          blob = await exportPng(engine, s.exportSize, job)
+          ext = 'png'
+        } else {
+          // The recorded take if there is one, otherwise a clip of the next few seconds.
+          const take = takeRef.current ?? (clip = engine.clipTake(s.clipSeconds))
+          if (s.exportFormat === 'mp4') {
+            blob = await exportMp4(engine, take, s.exportSize, s.exportFps, job)
+            ext = 'mp4'
+          } else {
+            blob = await exportFrames(engine, take, s.exportSize, s.exportFps, job)
+            ext = 'zip'
+          }
+        }
+        download(blob, `field-${stamp()}.${ext}`)
+        useExport.setState({ message: 'Saved' })
+      } catch (error) {
+        const cancelled = error instanceof DOMException && error.name === 'AbortError'
+        useExport.setState({ message: cancelled ? 'Cancelled' : error instanceof Error ? error.message : 'Export failed.' })
+      } finally {
+        if (clip) engine.disposeTake(clip)
+        abortRef.current = null
+        useExport.setState({ progress: null })
+        window.setTimeout(() => useExport.setState({ message: null }), 2600)
+      }
+    },
+    cancelExport: () => abortRef.current?.abort(),
+    dimensions: (size) => (engineRef.current ? exportDimensions(engineRef.current, size) : null),
   }
 
   if (bootError) {
@@ -114,6 +189,8 @@ export default function App() {
     <div className="app" data-panel={panelOpen ? 'open' : 'closed'} data-layout={viewport.narrow ? 'phone' : 'desk'}>
       <canvas ref={canvasRef} className="gl" />
       <Panel actions={actions} />
+      <RecordingPill onStop={actions.stopRecording} />
+      <RenderOverlay onCancel={actions.cancelExport} />
     </div>
   )
 }

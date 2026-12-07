@@ -1,6 +1,7 @@
 import { create } from 'zustand'
 import { createDefaultParams, PALETTES, PALETTE_IDS, type PaletteId } from './params.ts'
 import { colorToHex, colorToRgb } from './lib/color.ts'
+import type { ExportFormat, ExportSize } from './lib/exporters.ts'
 
 export type Aspect = 'free' | '16:9' | '9:16' | '1:1' | '4:5'
 export const ASPECTS: Aspect[] = ['free', '16:9', '9:16', '1:1', '4:5']
@@ -32,6 +33,11 @@ export type Settings = {
   /** Custom tile text: each entry is one or two characters. */
   tokens: string[]
   aspect: Aspect
+  exportFormat: ExportFormat
+  exportSize: ExportSize
+  exportFps: 30 | 60
+  /** Length of a clip (no recording), in seconds. */
+  clipSeconds: number
 }
 
 type Store = Settings & {
@@ -77,6 +83,10 @@ function defaults(): Settings {
     characters: 'numbers',
     tokens: p.tokens,
     aspect: 'free',
+    exportFormat: 'mp4',
+    exportSize: '1080',
+    exportFps: 60,
+    clipSeconds: 10,
   }
 }
 

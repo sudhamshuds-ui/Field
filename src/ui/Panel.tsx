@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import { useRef, useState, useSyncExternalStore } from 'react'
 import { Slider } from '@base-ui/react/slider'
 import { Switch } from '@base-ui/react/switch'
 import { NumberField } from '@base-ui/react/number-field'
@@ -20,6 +20,8 @@ import {
 } from '../settings.ts'
 import { ColorPicker } from './ColorPicker.tsx'
 import { useNarrow } from './useNarrow.ts'
+import { clock, useElapsed, useExport } from '../exportState.ts'
+import type { ExportFormat, ExportSize } from '../lib/exporters.ts'
 import type { Actions } from '../App.tsx'
 import './panel.css'
 
@@ -259,7 +261,120 @@ function CanvasBody() {
 }
 
 function ExportBody({ actions }: { actions: Actions }) {
-  return <SaveButton save={actions.savePng} />
+  const s = useSettings()
+  const since = useExport((x) => x.recordingSince)
+  const takeSeconds = useExport((x) => x.takeSeconds)
+  const busy = useExport((x) => x.progress != null)
+  const message = useExport((x) => x.message)
+  const elapsed = useElapsed(since)
+  const recording = since != null
+  const video = s.exportFormat !== 'png'
+  // Re-measure when the engine appears, the window changes size, or the frame changes.
+  useExport((x) => x.ready)
+  useExport((x) => x.frameTick)
+  useSyncExternalStore(
+    (notify) => {
+      window.addEventListener('resize', notify)
+      return () => window.removeEventListener('resize', notify)
+    },
+    () => `${window.innerWidth}x${window.innerHeight}`,
+  )
+  const dims = actions.dimensions(s.exportSize)
+  const what = s.exportFormat === 'png' ? 'PNG' : s.exportFormat === 'mp4' ? 'MP4' : 'frames'
+  const exportLabel = !video ? 'Export PNG' : takeSeconds != null ? `Export recording as ${what}` : `Export ${s.clipSeconds} s ${what}`
+
+  return (
+    <>
+      <Segmented
+        label="Format"
+        value={s.exportFormat}
+        options={[
+          { value: 'png', label: 'PNG' },
+          { value: 'mp4', label: 'MP4' },
+          { value: 'frames', label: 'Frames' },
+        ]}
+        onChange={(v) => s.set({ exportFormat: v as ExportFormat })}
+      />
+      <div className="p-row p-row-tight p-sub">
+        <span className="p-label">Size</span>
+        <span className="p-value">{dims ? `${dims.width} × ${dims.height}` : ''}</span>
+      </div>
+      <Segmented
+        label="Size"
+        value={s.exportSize}
+        options={[
+          { value: 'screen', label: 'Screen' },
+          { value: '1080', label: '1080p' },
+          { value: '2160', label: '4K' },
+        ]}
+        onChange={(v) => s.set({ exportSize: v as ExportSize })}
+      />
+      {video && (
+        <>
+          <div className="p-row p-row-tight p-sub">
+            <span className="p-label">Frame rate</span>
+          </div>
+          <Segmented
+            label="Frame rate"
+            value={String(s.exportFps)}
+            options={[
+              { value: '30', label: '30 fps' },
+              { value: '60', label: '60 fps' },
+            ]}
+            onChange={(v) => s.set({ exportFps: Number(v) as 30 | 60 })}
+          />
+          <div className="p-row p-row-tight p-sub">
+            <span className="p-label">{takeSeconds != null && !recording ? 'Recording' : 'Length'}</span>
+            {takeSeconds != null && !recording && (
+              <span className="p-value">
+                {clock(takeSeconds)}
+                <button type="button" className="p-ghost p-discard" onClick={actions.discardTake}>
+                  Discard
+                </button>
+              </span>
+            )}
+          </div>
+          {takeSeconds == null && !recording && (
+            <Segmented
+              label="Clip length"
+              value={String(s.clipSeconds)}
+              options={[
+                { value: '5', label: '5 s' },
+                { value: '10', label: '10 s' },
+                { value: '20', label: '20 s' },
+              ]}
+              onChange={(v) => s.set({ clipSeconds: Number(v) })}
+            />
+          )}
+          {recording ? (
+            <button type="button" className="p-btn p-wide p-rec" onClick={actions.stopRecording}>
+              <span className="rec-dot" aria-hidden="true" /> Stop recording · {clock(elapsed)}
+            </button>
+          ) : (
+            <button type="button" className="p-btn p-wide p-rec" onClick={actions.startRecording} disabled={busy}>
+              <span className="rec-dot rec-dot-idle" aria-hidden="true" /> {takeSeconds != null ? 'Record again' : 'Record'}
+            </button>
+          )}
+          <p className="p-note">
+            {recording
+              ? 'Paint and change settings; everything goes into the take.'
+              : takeSeconds != null
+                ? 'Exports render the recording frame by frame, at the size and frame rate above.'
+                : `No recording yet: exports render the next ${s.clipSeconds} seconds from now.`}
+          </p>
+        </>
+      )}
+      <button
+        type="button"
+        className="p-btn p-wide p-primary"
+        onClick={() => void actions.runExport()}
+        disabled={busy || recording}
+      >
+        {exportLabel}
+      </button>
+      {message && <p className="p-note p-msg">{message}</p>}
+    </>
+  )
 }
 
 /* Tab icons: Geist icons (Geist UI, MIT, github.com/geist-org/icons), 24 px grid,
@@ -446,31 +561,6 @@ function Segmented(props: {
   )
 }
 
-/** Save PNG confirms itself: the label crossfades to "Saved" for a moment. */
-function SaveButton(props: { save: () => Promise<void> }) {
-  const [saved, setSaved] = useState(false)
-  const timer = useRef<number | undefined>(undefined)
-  const click = () => {
-    void props
-      .save()
-      .then(() => {
-        setSaved(true)
-        window.clearTimeout(timer.current)
-        timer.current = window.setTimeout(() => setSaved(false), 1200)
-      })
-      .catch(() => {
-        // Nothing to confirm; the label stays as it was.
-      })
-  }
-  return (
-    <button type="button" className="p-btn p-wide p-primary p-save" data-saved={saved || undefined} onClick={click}>
-      <span className="p-save-label">Save PNG</span>
-      <span className="p-save-label" aria-hidden={!saved}>
-        Saved
-      </span>
-    </button>
-  )
-}
 
 function Swatches() {
   const colors = useSettings((s) => s.colors)
