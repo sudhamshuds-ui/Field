@@ -36,6 +36,14 @@ export type Settings = {
   aspect: Aspect
   /** Effects over the picture, in stack order. Empty by default. */
   effects: EffectLayer[]
+  /** Loop: cursors and the colour drift repeat exactly, and motion exports one seamless loop. */
+  loop: boolean
+  /** Loop length in seconds (10, 20, 30 or 60). */
+  loopSeconds: number
+  /** The colour preset last loaded (null after the swatches stop resembling it), for its label. */
+  colorPreset: PaletteId | null
+  /** The effects preset last loaded, likewise. */
+  effectPreset: string | null
   exportFormat: ExportFormat
   exportSize: ExportSize
   exportFps: 30 | 60
@@ -90,6 +98,10 @@ function defaults(): Settings {
     tokens: p.tokens,
     aspect: 'free',
     effects: [],
+    loop: false,
+    loopSeconds: 20,
+    colorPreset: 'reference',
+    effectPreset: 'clean',
     exportFormat: 'mp4',
     exportSize: '1080',
     exportFps: 60,

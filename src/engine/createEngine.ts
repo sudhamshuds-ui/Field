@@ -76,6 +76,8 @@ export type Engine = {
   setFrame: (rect: FrameRect, framed: boolean, motion?: FrameMotion) => void
   /** A PNG of just the frame, at device resolution. */
   snapshotFrame: () => Promise<Blob>
+  /** Share of the frame lit by tiles in the frame just drawn (0..1). */
+  coverage: () => number
 }
 
 export type FrameRect = { left: number; top: number; width: number; height: number }
@@ -110,10 +112,29 @@ export type RenderOptions = {
   onFrame: (canvas: HTMLCanvasElement, index: number, timestampUs: number) => void | Promise<void>
   onProgress?: (done: number) => void
   signal?: AbortSignal
+  /**
+   * Loops: settle before the first frame. The piece runs (without handing frames out)
+   * whole loops at a time until a frame matches the one a loop earlier, at most this many
+   * seconds, so the export starts mid-motion and its last frame leads into its first.
+   */
+  settleSeconds?: number
+  /** Called once settling ends: how long it ran and whether the loop came round exactly. */
+  onSettled?: (info: { seconds: number; settled: boolean }) => void
 }
 
 /** An auto cursor: position in the frame (0..1), heading, and its click schedule. */
-type Cursor = { x: number; y: number; heading: number; nextClick: number; clicks: number; prevKey: string; pu: number; pv: number }
+type Cursor = {
+  x: number
+  y: number
+  heading: number
+  nextClick: number
+  clicks: number
+  prevKey: string
+  pu: number
+  pv: number
+  /** Loop phase (0..1) last frame, for loop clicks; NaN when not looping. */
+  lp: number
+}
 
 /** The simulation at a moment, mapped to its frame, plus the CPU state that goes with it. */
 type SimState = {
@@ -375,6 +396,8 @@ export function createEngine(canvas: HTMLCanvasElement, params: Params): Engine 
     /** Scramble effect: chance a tile on a crest shows a random value, and changes a second. */
     uScramble: { value: 0 },
     uScrambleRate: { value: 12 },
+    /** Loop length in seconds, 0 when not looping: the drifting fields come back around. */
+    uLoopT: { value: 0 },
   }
   const viewMat = new ShaderMaterial({
     glslVersion: GLSL3,
@@ -404,6 +427,7 @@ export function createEngine(canvas: HTMLCanvasElement, params: Params): Engine 
     uNoiseScale: viewUniforms.uNoiseScale,
     uNoiseSpeed: viewUniforms.uNoiseSpeed,
     uPattern: viewUniforms.uPattern,
+    uLoopT: viewUniforms.uLoopT,
     uStopLab: { value: Array.from({ length: 10 }, () => new Vector3()) },
     /** How much a stroke's own ink tints the flowing palette colour. */
     uDyeMix: { value: 0.35 },
@@ -654,7 +678,7 @@ export function createEngine(canvas: HTMLCanvasElement, params: Params): Engine 
     finishUniforms.uResolution.value.set(w, h)
     finishUniforms.uPx.value = px
     // Reduced motion: the grain holds still.
-    finishUniforms.uTime.value = reduceMotion ? 0 : (frameNow - t0) / 1000
+    finishUniforms.uTime.value = reduceMotion ? 0 : clockSeconds()
     finishUniforms.uScan.value = fx.scanlines ? fx.scanlines.amount / 100 : 0
     finishUniforms.uScanPitch.value = fx.scanlines ? fx.scanlines.spacing : 3
     finishUniforms.uVignette.value = fx.vignette ? fx.vignette.amount / 100 : 0
@@ -739,6 +763,30 @@ export function createEngine(canvas: HTMLCanvasElement, params: Params): Engine 
   let fpsStamp = performance.now()
   let lastTime = performance.now()
   const t0 = performance.now()
+
+  /** Loop length in seconds, or 0. Looping needs the auto cursors: they are what repeats. */
+  function loopT() {
+    return params.loop && params.auto ? params.loopSeconds : 0
+  }
+
+  /**
+   * The piece's clock in seconds. Looping, it wraps at the loop length; every continuous
+   * motion that reads it (colour drift, cursor paths, the ink sweep) comes back around
+   * exactly, and the noise that only hashes it repeats too.
+   */
+  function clockSeconds(now = frameNow) {
+    const s = (now - t0) / 1000
+    const T = loopT()
+    return T > 0 ? ((s % T) + T) % T : s
+  }
+
+  /** A slow 0..1 sway for ink colour; looping, a whole number of swings per loop. */
+  function sweepAt() {
+    const T = loopT()
+    let w = 0.35
+    if (T > 0) w = (2 * Math.PI * Math.max(1, Math.round((0.35 * T) / (2 * Math.PI)))) / T
+    return Math.sin(clockSeconds() * w) * 0.5 + 0.5
+  }
 
   function cssPx() {
     return pxScale ?? canvas.width / Math.max(1, canvas.clientWidth || canvas.width)
@@ -906,7 +954,8 @@ export function createEngine(canvas: HTMLCanvasElement, params: Params): Engine 
     updateGrid(viewW, viewH)
     atlas.sync()
     viewUniforms.uResolution.value.set(viewW, viewH)
-    viewUniforms.uTime.value = (now - t0) / 1000
+    viewUniforms.uTime.value = clockSeconds(now)
+    viewUniforms.uLoopT.value = loopT()
     const pu = canvas.width > 0 ? pointer.x / canvas.width : 0.5
     const pv = canvas.height > 0 ? pointer.y / canvas.height : 0.5
     viewUniforms.uPointer.value.set(pu, pv)
@@ -981,7 +1030,7 @@ export function createEngine(canvas: HTMLCanvasElement, params: Params): Engine 
     simUniforms.uBlur.value = 0.045
     // Brush size scales the ripple source too (1.0 at the default 0.42).
     simUniforms.uRadius.value = (0.016 + smooth * 0.008) * (0.6 + params.reveal * 0.95)
-    simUniforms.uTime.value = (frameNow - t0) / 1000
+    simUniforms.uTime.value = clockSeconds()
     simUniforms.uResolution.value.set(canvas.width, canvas.height)
     simUniforms.uTexel.value.set(1 / simW, 1 / simH)
 
@@ -1074,8 +1123,7 @@ export function createEngine(canvas: HTMLCanvasElement, params: Params): Engine 
     stir += (stirTarget - stir) * (1 - Math.exp(-dt / tau))
     if (stir < 0.001) stir = 0
     if (paint === 0 && drive === 0 && stir === 0) return null
-    const seconds = (frameNow - t0) / 1000
-    const sweep = Math.sin(seconds * 0.35) * 0.5 + 0.5
+    const sweep = sweepAt()
     return {
       u0,
       v0,
@@ -1109,7 +1157,7 @@ export function createEngine(canvas: HTMLCanvasElement, params: Params): Engine 
       writeInk(presUniforms.uSegCrest.value[i], s.inkT + 0.14)
     })
     presUniforms.uSeed.value = params.noiseSeed
-    presUniforms.uTime.value = (frameNow - t0) / 1000
+    presUniforms.uTime.value = clockSeconds()
     presUniforms.uTexel.value.set(1 / simW, 1 / simH)
     presUniforms.uResolution.value.set(canvas.width, canvas.height)
     presUniforms.uFluid.value = rtA.texture
@@ -1150,7 +1198,8 @@ export function createEngine(canvas: HTMLCanvasElement, params: Params): Engine 
     if (k >= 1) frame.ease = null
   }
 
-  function renderFrame(now: number) {
+  /** One frame. Without draw it only advances the piece (a loop's warm-up). */
+  function renderFrame(now: number, draw = true) {
     const rawDt = Math.max(0.001, (now - lastTime) / 1000)
     const dt = Math.min(0.2, rawDt)
     const lifeDt = Math.min(0.5, rawDt)
@@ -1170,13 +1219,14 @@ export function createEngine(canvas: HTMLCanvasElement, params: Params): Engine 
     stepWarp(lifeDt)
     stepPresence(dt, lifeDt, strokes)
     stepCoverage()
-    stepCells()
+    if (draw) stepCells()
     prevU = pointer.x / canvas.width
     prevV = pointer.y / canvas.height
     hasPrev = pointer.inside && pointer.primed
     pointer.click = 0
     pointer.travel = 0
     pointer.movedThisFrame = false
+    if (!draw) return
     present(dt)
     frames += 1
     if (now - fpsStamp > 500) {
@@ -1290,9 +1340,11 @@ export function createEngine(canvas: HTMLCanvasElement, params: Params): Engine 
         prevKey: '',
         pu: NaN,
         pv: NaN,
+        lp: NaN,
       })
     }
     if (!want) return []
+    if (loopT() > 0) return loopCursors(dt)
     cursorClock += dt
     // The cursors live in the frame they are heading to, so a frame transition does not
     // drag them across the screen (that read as fast strokes and fired ripples).
@@ -1302,8 +1354,7 @@ export function createEngine(canvas: HTMLCanvasElement, params: Params): Engine 
     const dpr = cssPx()
     const minDim = Math.min(fw, fh)
     const key = frameKey()
-    const seconds = (frameNow - t0) / 1000
-    const sweep = Math.sin(seconds * 0.35) * 0.5 + 0.5
+    const sweep = sweepAt()
     return cursors.map((c, i) => {
       const s = (k: number) => seeded(60 + i * 13 + k)
       // Steady speed: about half the frame per second, at least 380 CSS px/s, swelling
@@ -1363,6 +1414,137 @@ export function createEngine(canvas: HTMLCanvasElement, params: Params): Engine 
         vx,
         vy,
         // Each cursor starts at its own place on the palette, so they paint in different colours.
+        inkT: 0.2 + 0.68 * (sweep * 0.35 + u * 0.45 + v * 0.2) + i * 0.19,
+      }
+    })
+  }
+
+  /** A cursor's closed path for loops, measured in frame pixels so it can run at constant speed. */
+  type LoopPath = { key: string; xs: Float32Array; ys: Float32Array; cum: Float32Array; len: number }
+  const loopPaths: LoopPath[] = []
+  const PATH_SAMPLES = 720
+
+  /**
+   * Cursor i's loop path at u (0..1): a Lissajous figure (1:2, 2:1 or 2:3) with a smaller
+   * harmonic on each axis, so it turns smoothly, crosses itself, and keeps 14% clear of
+   * every edge, like a free cursor curving away from them.
+   */
+  function loopCurve(i: number, u: number): [number, number] {
+    const s = (k: number) => seeded(200 + i * 11 + k)
+    const pairs: [number, number][] = [
+      [1, 2],
+      [2, 1],
+      [2, 3],
+      [3, 2],
+    ]
+    const [fx, fy] = pairs[Math.floor(s(0) * pairs.length) % pairs.length]
+    const a = u * Math.PI * 2
+    const tau = Math.PI * 2
+    return [
+      0.5 + 0.29 * Math.sin(fx * a + s(2) * tau) + 0.07 * Math.sin((fx + 2) * a + s(3) * tau),
+      0.5 + 0.29 * Math.sin(fy * a + s(4) * tau) + 0.07 * Math.sin((fy + 2) * a + s(5) * tau),
+    ]
+  }
+
+  function loopPath(i: number, fw: number, fh: number): LoopPath {
+    const key = `${Math.round(fw)}x${Math.round(fh)}:${params.noiseSeed}`
+    const have = loopPaths[i]
+    if (have && have.key === key) return have
+    const n = PATH_SAMPLES
+    const xs = new Float32Array(n + 1)
+    const ys = new Float32Array(n + 1)
+    const cum = new Float32Array(n + 1)
+    for (let k = 0; k <= n; k++) {
+      const [x, y] = loopCurve(i, k / n)
+      xs[k] = x
+      ys[k] = y
+      if (k > 0) cum[k] = cum[k - 1] + Math.hypot((x - xs[k - 1]) * fw, (y - ys[k - 1]) * fh)
+    }
+    const path = { key, xs, ys, cum, len: cum[n] }
+    loopPaths[i] = path
+    return path
+  }
+
+  /** The point a distance d (frame px, wrapped) along a path. */
+  function pathAt(p: LoopPath, d: number): [number, number] {
+    const t = ((d % p.len) + p.len) % p.len
+    let lo = 0
+    let hi = PATH_SAMPLES
+    while (hi - lo > 1) {
+      const mid = (lo + hi) >> 1
+      if (p.cum[mid] <= t) lo = mid
+      else hi = mid
+    }
+    const span = Math.max(1e-6, p.cum[hi] - p.cum[lo])
+    const f = (t - p.cum[lo]) / span
+    return [p.xs[lo] + (p.xs[hi] - p.xs[lo]) * f, p.ys[lo] + (p.ys[hi] - p.ys[lo]) * f]
+  }
+
+  /**
+   * Looping cursors: each runs its closed path a whole number of times per loop, at a
+   * constant speed close to a free cursor's, from its own staggered start, and clicks at
+   * the same moments every loop. So every frame of the loop has cursors mid-stroke.
+   */
+  function loopCursors(dt: number): Stroke[] {
+    const T = loopT()
+    const phase = clockSeconds() / T
+    const [tx0, ty0, tx1, ty1] = frame.to
+    const fw = Math.max(1, (tx1 - tx0) * canvas.width)
+    const fh = Math.max(1, (ty1 - ty0) * canvas.height)
+    const dpr = cssPx()
+    const minDim = Math.min(fw, fh)
+    const target = Math.max(minDim * 0.55, 380 * dpr)
+    const key = frameKey()
+    const sweep = sweepAt()
+    const n = cursors.length
+    const clicksPerLoop = Math.max(1, Math.round(T / 3.5))
+    return cursors.map((c, i) => {
+      const path = loopPath(i, fw, fh)
+      const laps = Math.max(1, Math.round((target * T) / path.len))
+      const speed = (laps * path.len) / T
+      const start = (i / n + seeded(260 + i * 5) * 0.25) * path.len
+      const d = start + phase * laps * path.len
+      const [x, y] = pathAt(path, d)
+      const [ax, ay] = pathAt(path, d + 2 * dpr)
+      c.heading = Math.atan2((ay - y) * fh, (ax - x) * fw)
+      c.x = x
+      c.y = y
+      const u = tx0 + x * (tx1 - tx0)
+      const v = ty0 + y * (ty1 - ty0)
+      const fresh = c.prevKey !== key || Number.isNaN(c.pu)
+      const u0 = fresh ? u : c.pu
+      const v0 = fresh ? v : c.pv
+      c.prevKey = key
+      c.pu = u
+      c.pv = v
+      // Clicks at fixed points of the loop: crossed since last frame (across the wrap too).
+      let click = false
+      if (!Number.isNaN(c.lp)) {
+        for (let j = 0; j < clicksPerLoop; j++) {
+          const at = (j + seeded(300 + i * 7)) / clicksPerLoop
+          const crossed = phase >= c.lp ? at > c.lp && at <= phase : at > c.lp || at <= phase
+          if (crossed) click = true
+        }
+      }
+      c.lp = phase
+      const speedN = clamp01(speed / (650 * speedScale))
+      let drive = Math.pow(speedN, 0.7) * (5 + params.strength * 9) * dt * 2.2
+      if (click) drive += (0.85 + params.strength * 0.5) * 1.5
+      if (reduceMotion) drive *= 0.5
+      const vx = reduceMotion ? 0 : (Math.cos(c.heading) * speed) / canvas.width
+      const vy = reduceMotion ? 0 : (Math.sin(c.heading) * speed) / canvas.height
+      return {
+        u0,
+        v0,
+        u1: u,
+        v1: v,
+        paint: click ? 0.55 : Math.min(0.55, 0.34 + speedN * 0.08),
+        wave: (click ? 0.7 : 0.38) + params.strength * 0.2,
+        drive,
+        stir: reduceMotion ? 0 : 1,
+        radius: 1,
+        vx,
+        vy,
         inkT: 0.2 + 0.68 * (sweep * 0.35 + u * 0.45 + v * 0.2) + i * 0.19,
       }
     })
@@ -1527,16 +1709,56 @@ export function createEngine(canvas: HTMLCanvasElement, params: Params): Engine 
       pointer.inside = false
       const count = Math.max(1, Math.round(take.duration * o.fps))
       const step = 1000 / o.fps
-      lastTime = take.startNow - step
+      // Every frame, settling and exported alike, is one step of the same fixed clock.
+      const at = (k: number) => take.startNow + k * step
+      lastTime = at(-1)
+      let k = 0
+      const period = Math.round(loopT() * o.fps)
+      const settling = (o.settleSeconds ?? 0) > 0 && period > 0
+      const share = settling ? 0.3 : 0
+      if (settling) {
+        const limit = Math.round((o.settleSeconds ?? 0) * o.fps)
+        let last: Uint8ClampedArray | null = null
+        let settled = false
+        // Simulation only, except each loop boundary and the frame after it, drawn small
+        // to compare: the boundary against the last boundary (exactly one loop apart),
+        // and against its neighbour (an ordinary step). Settled once the loop's jump is
+        // well inside an ordinary step.
+        while (k < limit) {
+          if (o.signal?.aborted) throw new DOMException('Export cancelled.', 'AbortError')
+          const boundary = k % period === 0
+          renderFrame(at(k), boundary)
+          k += 1
+          if (boundary) {
+            const a = thumb()
+            renderFrame(at(k), true)
+            k += 1
+            const b = thumb()
+            if (last && thumbDiff(a, last) <= 0.35 * Math.max(thumbDiff(a, b), 0.5)) {
+              settled = true
+              break
+            }
+            last = a
+          }
+          if (k % 30 === 0) {
+            o.onProgress?.(share * Math.min(1, k / limit))
+            await new Promise((r) => setTimeout(r, 0))
+          }
+        }
+        // One more second, drawn, so trails and the like are in place at the first frame.
+        for (let j = 0; j < o.fps; j++) renderFrame(at(k++), true)
+        o.onSettled?.({ seconds: k / o.fps, settled })
+      }
+      const first = k
       let next = 0
       for (let i = 0; i < count; i++) {
         if (o.signal?.aborted) throw new DOMException('Export cancelled.', 'AbortError')
         const t = i / o.fps
         while (next < take.events.length && take.events[next].t <= t) applyEvent(take.events[next++], take.startNow)
-        renderFrame(take.startNow + t * 1000)
+        renderFrame(at(first + i))
         // Straight after the draw: the drawing buffer is not preserved past this task.
         await o.onFrame(canvas, i, Math.round(t * 1e6))
-        o.onProgress?.((i + 1) / count)
+        o.onProgress?.(share + (1 - share) * ((i + 1) / count))
         // Let the page breathe (progress, cancel) without stalling the render.
         if (i % 2 === 1) await new Promise((r) => setTimeout(r, 0))
       }
@@ -1558,6 +1780,24 @@ export function createEngine(canvas: HTMLCanvasElement, params: Params): Engine 
       lastTime = performance.now()
       paused = false
     }
+  }
+
+  const thumbCanvas = document.createElement('canvas')
+  thumbCanvas.width = 64
+  thumbCanvas.height = 40
+  const thumbCtx = thumbCanvas.getContext('2d', { willReadFrequently: true })
+
+  /** The frame just drawn, tiny, for comparing (read in the same task as the draw). */
+  function thumb(): Uint8ClampedArray {
+    if (!thumbCtx) return new Uint8ClampedArray(4)
+    thumbCtx.drawImage(canvas, 0, 0, thumbCanvas.width, thumbCanvas.height)
+    return thumbCtx.getImageData(0, 0, thumbCanvas.width, thumbCanvas.height).data
+  }
+
+  function thumbDiff(a: Uint8ClampedArray, b: Uint8ClampedArray) {
+    let sum = 0
+    for (let i = 0; i < a.length; i += 4) sum += Math.abs(a[i] - b[i]) + Math.abs(a[i + 1] - b[i + 1]) + Math.abs(a[i + 2] - b[i + 2])
+    return sum / ((a.length / 4) * 3)
   }
 
   /** Only the frame paints: the surround, the panel and anything else count as outside. */
@@ -1804,6 +2044,16 @@ export function createEngine(canvas: HTMLCanvasElement, params: Params): Engine 
     },
     setFpsListener(fn) {
       fpsListener = fn
+    },
+    coverage() {
+      if (simType === FloatType) {
+        const px = new Float32Array(4)
+        renderer.readRenderTargetPixels(coverageRt, 0, 0, 1, 1, px)
+        return px[0]
+      }
+      const px = new Uint8Array(4)
+      renderer.readRenderTargetPixels(coverageRt, 0, 0, 1, 1, px)
+      return px[0] / 255
     },
   }
 

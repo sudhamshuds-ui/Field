@@ -4,7 +4,7 @@ import { createDefaultParams, type Params } from './params.ts'
 import { NARROW_QUERY, aspectRatio, useSettings } from './settings.ts'
 import { download, stamp } from './lib/download.ts'
 import { fieldEase } from './lib/easing.ts'
-import { exportDimensions, exportFrames, exportMp4, exportPng, type ExportSize } from './lib/exporters.ts'
+import { LoopProbe, exportDimensions, exportFrames, exportMp4, exportPng, type ExportSize } from './lib/exporters.ts'
 import { useExport } from './exportState.ts'
 import { RecordingPill, RenderOverlay } from './ui/ExportOverlays.tsx'
 import { Panel } from './ui/Panel.tsx'
@@ -24,6 +24,14 @@ export type Actions = {
   /** Pixel size an export would have, for the label under Size. */
   dimensions: (size: ExportSize) => { width: number; height: number } | null
 }
+
+/**
+ * The longest a loop may run to settle before its first frame. Ripples calm in seconds,
+ * but painted tiles remember for longer, so the export runs whole loops until one ends
+ * where the last began (usually one to three), then renders one: it opens mid-motion and
+ * its last frame leads straight into its first.
+ */
+const LOOP_SETTLE_MAX = 150
 
 /** Room left around a fixed-ratio canvas so its edge reads against the surround. */
 const FRAME_MARGIN = 28
@@ -53,6 +61,8 @@ export default function App() {
       p.content = s.characters === 'custom' ? 'tokens' : 'numbers'
       p.tokens = s.tokens
       p.effects = s.effects
+      p.loop = s.loop
+      p.loopSeconds = s.loopSeconds
     }
     apply(useSettings.getState())
     return useSettings.subscribe(apply)
@@ -152,14 +162,33 @@ export default function App() {
       const ac = new AbortController()
       abortRef.current = ac
       const label = s.exportFormat === 'png' ? 'PNG' : s.exportFormat === 'mp4' ? 'MP4' : 'frames'
-      useExport.setState({ progress: 0, label, message: null })
-      const job = { signal: ac.signal, onProgress: (p: number) => useExport.setState({ progress: p }) }
+      // Loop: no recording needed. The cursors are what repeats, so the export renders
+      // one cycle of them from now, after a warm-up, and checks the seam as it goes.
+      const looping = s.loop && s.auto && s.exportFormat !== 'png'
+      useExport.setState({ progress: 0, label: looping ? `${label} loop` : label, message: null })
+      const probe = looping ? new LoopProbe(engine) : undefined
+      const job = {
+        signal: ac.signal,
+        onProgress: (p: number) => useExport.setState({ progress: p }),
+        settleSeconds: looping ? LOOP_SETTLE_MAX : 0,
+        probe,
+      }
+      let note = 'Saved'
       try {
         let blob: Blob
         let ext: string
         if (s.exportFormat === 'png') {
           blob = await exportPng(engine, s.exportSize, job)
           ext = 'png'
+        } else if (looping) {
+          const take = engine.clipTake(s.loopSeconds)
+          try {
+            blob = s.exportFormat === 'mp4' ? await exportMp4(engine, take, s.exportSize, s.exportFps, job) : await exportFrames(engine, take, s.exportSize, s.exportFps, job)
+          } finally {
+            engine.disposeTake(take)
+          }
+          ext = s.exportFormat === 'mp4' ? 'mp4' : 'zip'
+          note = loopNote(probe)
         } else {
           const take = takeRef.current
           if (!take) throw new Error('Record a take first.')
@@ -172,14 +201,14 @@ export default function App() {
           }
         }
         download(blob, `field-${stamp()}.${ext}`)
-        useExport.setState({ message: 'Saved' })
+        useExport.setState({ message: note })
       } catch (error) {
         const cancelled = error instanceof DOMException && error.name === 'AbortError'
         useExport.setState({ message: cancelled ? 'Cancelled' : error instanceof Error ? error.message : 'Export failed.' })
       } finally {
         abortRef.current = null
         useExport.setState({ progress: null })
-        window.setTimeout(() => useExport.setState({ message: null }), 2600)
+        window.setTimeout(() => useExport.setState({ message: null }), note === 'Saved' ? 2600 : 6000)
       }
     },
     cancelExport: () => abortRef.current?.abort(),
@@ -202,6 +231,18 @@ export default function App() {
       <RenderOverlay onCancel={actions.cancelExport} />
     </div>
   )
+}
+
+/** What the probe found: a seamless loop, or which part to look at. */
+function loopNote(probe: LoopProbe | undefined): string {
+  if (!probe) return 'Saved'
+  console.info(
+    `Loop export: settled after ${probe.settleSeconds.toFixed(1)} s (${probe.converged ? 'came round' : 'did not come round'}), seam ${probe.seam.toFixed(2)}× a normal frame, sparsest frame ${(probe.minCoverage * 100).toFixed(0)}% lit`,
+  )
+  const clean = probe.converged && probe.seam <= 1.3
+  const parts = [clean ? 'Saved: seamless loop' : `Saved, but the seam may show (${probe.seam.toFixed(1)}× a normal frame)`]
+  if (probe.minCoverage < 0.08) parts.push('Some moments get sparse: try more cursors or a bigger brush.')
+  return parts.join('. ')
 }
 
 type Viewport = { width: number; height: number; narrow: boolean }

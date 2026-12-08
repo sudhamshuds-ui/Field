@@ -294,6 +294,21 @@ uniform float uNoiseSpeed;
 uniform float uPattern;
 // The visible frame (x0, y0, x1, y1 in UV, y up).
 uniform vec4 uFrame;
+// Loop length in seconds, or 0 when not looping. uTime then runs 0..uLoopT and wraps.
+uniform float uLoopT;
+
+// How far something drifting at velocity v has moved by now. Not looping: v * t, a
+// straight line. Looping: the velocity turns once around the circle over the loop, so the
+// drift starts the same way, keeps the same speed, and is back where it began at the
+// end of the loop (the integral of a rotating vector over a full turn is zero).
+vec2 drift(vec2 v) {
+  if (uLoopT <= 0.0) return v * uTime;
+  float a = 6.2831853 * uTime / uLoopT;
+  float k = uLoopT / 6.2831853;
+  float s = sin(a);
+  float c1 = 1.0 - cos(a);
+  return k * vec2(s * v.x - c1 * v.y, c1 * v.x + s * v.y);
+}
 
 // Looking past the frame edge reads just inside it (outside is empty).
 vec2 inFrame(vec2 uv) {
@@ -415,11 +430,10 @@ float edgeMask(vec2 uv) {
 
 float procedural(vec2 uv) {
   vec2 p = uv + fluidGrad(uv) * 0.2;
-  float t = uTime * uNoiseSpeed;
   float seed = uSeed * 0.017;
-  float shape = snoise(uv * vec2(1.15, 1.45) + vec2(seed, 2.2) + vec2(t * 0.35, t * 0.08));
+  float shape = snoise(uv * vec2(1.15, 1.45) + vec2(seed, 2.2) + drift(vec2(0.35, 0.08) * uNoiseSpeed));
   shape = shape * 0.5 + 0.5;
-  float detail = detailAt(p * uNoiseScale + vec2(t, t * 0.22) + seed);
+  float detail = detailAt(p * uNoiseScale + drift(vec2(1.0, 0.22) * uNoiseSpeed) + seed);
   float n = mix(detail, shape, 0.5);
   return clamp((n - 0.5) * uNoiseIntensity + 0.5, 0.0, 1.0);
 }
@@ -474,7 +488,7 @@ void main() {
 
   // Scale: a smooth function of how much paint is here, so a shape's rim is a band of
   // tiles stepping down in size. A slow, large wobble keeps rims organic, not ragged.
-  float wob = snoise(cuv * 2.2 + vec2(seed, uTime * 0.03)) * 0.035 * smoothstep(0.02, 0.12, ink.r);
+  float wob = snoise(cuv * 2.2 + vec2(seed, 0.0) + drift(vec2(0.0, 0.03))) * 0.035 * smoothstep(0.02, 0.12, ink.r);
   float shaped = ink.r + wob;
   float born = smoothstep(0.04, 0.22, ink.r);
   // Faint paint stays hidden, so a shape's rim is a narrow graded band rather than a
@@ -487,15 +501,14 @@ void main() {
   // field. Ripples drag that field, so tiles change colour as a wave passes and a
   // large shape always holds a gradient instead of one flat colour.
   vec2 g = fluidGrad(cuv);
-  float t = uTime;
   vec2 q = cuv * vec2(uResolution.x / max(uResolution.y, 1.0), 1.0);
   // Broad, low-frequency marbling: a few colour bands per screen, so neighbouring
   // tiles differ a little and the gradient reads across many tiles.
   vec2 w = vec2(
-    broad(q * 0.9 + vec2(seed, t * 0.05)),
-    broad(q * 0.9 + vec2(5.2 + seed, 1.7 - t * 0.045))
+    broad(q * 0.9 + vec2(seed, 0.0) + drift(vec2(0.0, 0.05))),
+    broad(q * 0.9 + vec2(5.2 + seed, 1.7) + drift(vec2(0.0, -0.045)))
   );
-  float v = broad(q * 0.75 + (w - 0.5) * 1.5 + g * 2.5 + vec2(t * 0.03, -t * 0.02));
+  float v = broad(q * 0.75 + (w - 0.5) * 1.5 + g * 2.5 + drift(vec2(0.03, -0.02)));
   v = clamp((v - 0.5) * 1.6 + 0.47, 0.0, 1.0);
   // Skip the near-black first stop (shapes should glow, not show holes) and the palest
   // last one (white numbers need a tile to sit on).

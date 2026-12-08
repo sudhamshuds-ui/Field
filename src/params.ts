@@ -34,6 +34,9 @@ export type Params = {
   recordSeconds: number
   /** Effects over the picture, in stack order (empty: none). */
   effects: EffectLayer[]
+  /** Loop: the cursors and everything that drifts repeat exactly every loopSeconds. */
+  loop: boolean
+  loopSeconds: number
 }
 
 export const PALETTE_IDS: PaletteId[] = ['reference', 'iris', 'aurora', 'prism', 'lagoon', 'heat', 'ember']
@@ -136,6 +139,9 @@ export const PALETTES: Record<PaletteId, string[]> = {
 
 export const STOP_COUNT = 10
 
+/** Loop lengths, in seconds: long enough that the repeat is hard to spot. */
+export const LOOP_LENGTHS = [10, 20, 30, 60] as const
+
 export function paletteStops(id: PaletteId): { pos: number; color: string }[] {
   const colors = PALETTES[id] ?? PALETTES.heat
   return colors.map((color, i) => ({
@@ -168,6 +174,8 @@ export function createDefaultParams(): Params {
     exportPreset: 'viewport',
     recordSeconds: 6,
     effects: [],
+    loop: false,
+    loopSeconds: 20,
   }
 }
 
@@ -203,6 +211,8 @@ export function normalize(partial: Partial<Params> | null | undefined): Params {
     exportPreset: oneOf(partial.exportPreset, EXPORTS, base.exportPreset),
     recordSeconds: clamp(numberish(partial.recordSeconds, base.recordSeconds), 1, 30),
     effects: normalizeEffects(partial.effects),
+    loop: typeof partial.loop === 'boolean' ? partial.loop : base.loop,
+    loopSeconds: oneOfNumber(partial.loopSeconds, LOOP_LENGTHS, base.loopSeconds),
   }
 }
 
@@ -221,6 +231,10 @@ export function snapshotParams(p: Params): Params {
   const snap = normalize(p)
   snap.mediaName = 'none'
   return snap
+}
+
+function oneOfNumber(value: unknown, options: readonly number[], fallback: number): number {
+  return typeof value === 'number' && options.includes(value) ? value : fallback
 }
 
 function numberish(value: unknown, fallback: number): number {

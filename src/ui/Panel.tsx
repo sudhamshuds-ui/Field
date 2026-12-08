@@ -7,6 +7,7 @@ import { Toggle } from '@base-ui/react/toggle'
 import { Popover } from '@base-ui/react/popover'
 import { Menu } from '@base-ui/react/menu'
 import { Select } from '@base-ui/react/select'
+import { LOOP_LENGTHS } from '../params.ts'
 import {
   ASPECTS,
   MAX_COLORS,
@@ -186,12 +187,43 @@ function MotionBody() {
         <label className="p-label" htmlFor="p-auto">
           Auto
         </label>
-        <Switch.Root id="p-auto" className="p-switch" checked={s.auto} onCheckedChange={(v) => s.set({ auto: v })}>
+        {/* Turning Auto off ends a loop: the cursors are what repeats. */}
+        <Switch.Root
+          id="p-auto"
+          className="p-switch"
+          checked={s.auto}
+          onCheckedChange={(v) => s.set(v ? { auto: true } : { auto: false, loop: false })}
+        >
           <Switch.Thumb className="p-switch-thumb" />
         </Switch.Root>
       </div>
       {s.auto && (
         <SliderRow label="Cursors" unit="" min={1} max={6} step={1} value={s.cursors} onChange={(v) => s.set({ cursors: v })} />
+      )}
+      <div className="p-row">
+        <label className="p-label" htmlFor="p-loop">
+          Loop
+        </label>
+        {/* Turning Loop on turns Auto on. */}
+        <Switch.Root
+          id="p-loop"
+          className="p-switch"
+          checked={s.loop}
+          onCheckedChange={(v) => s.set(v ? { loop: true, auto: true } : { loop: false })}
+        >
+          <Switch.Thumb className="p-switch-thumb" />
+        </Switch.Root>
+      </div>
+      {s.loop && (
+        <>
+          <Segmented
+            label="Loop length"
+            value={String(s.loopSeconds)}
+            options={LOOP_LENGTHS.map((n) => ({ value: String(n), label: `${n} s` }))}
+            onChange={(v) => s.set({ loopSeconds: Number(v) })}
+          />
+          <p className="p-note loop-note">The cursors repeat every {s.loopSeconds} s. Video exports one seamless loop that starts mid-motion.</p>
+        </>
       )}
       <SliderRow label="Brush size" unit="" min={5} max={100} step={1} value={s.brush} onChange={(v) => s.set({ brush: v })} />
       <div className="p-row">
@@ -289,6 +321,7 @@ function ExportBody({ actions }: { actions: Actions }) {
   )
   const recording = since != null
   const video = s.exportFormat !== 'png'
+  const looping = video && s.loop && s.auto
   const dims = (size: ExportSize) => {
     const d = actions.dimensions(size)
     return d ? `${d.width} × ${d.height}` : ''
@@ -296,13 +329,16 @@ function ExportBody({ actions }: { actions: Actions }) {
   // A still exports what is on screen; motion records, then exports the take.
   const mainLabel = recording
     ? `Stop ${limit ? clock(Math.ceil(Math.max(0, limit - elapsed))) : clock(elapsed)}`
-    : !video
+    : looping
+      ? `Export ${s.loopSeconds} s loop`
+      : !video
       ? 'Export PNG'
       : s.clipSeconds
         ? `Record ${s.clipSeconds} s`
         : 'Record'
   const onMain = () => {
     if (recording) actions.stopRecording()
+    else if (looping) void actions.runExport()
     else if (video) actions.startRecording()
     else void actions.runExport()
   }
@@ -341,10 +377,10 @@ function ExportBody({ actions }: { actions: Actions }) {
         onClick={onMain}
         disabled={busy}
       >
-        {video && <span className={recording ? 'rec-dot' : 'rec-dot rec-dot-idle'} aria-hidden="true" />}
+        {video && !looping && <span className={recording ? 'rec-dot' : 'rec-dot rec-dot-idle'} aria-hidden="true" />}
         {mainLabel}
       </button>
-      {video && takeSeconds != null && !recording && (
+      {video && !looping && takeSeconds != null && !recording && (
         <div className="x-take">
           <span>
             Last take <span className="p-value">{clock(takeSeconds)}</span>
@@ -491,30 +527,27 @@ function EffectSettings(props: { layer: EffectLayer; onChange: (layer: EffectLay
   )
 }
 
-/** The Effects title row: Presets (whole looks) and + (the next effect not in the stack). */
+/** The Effects title row: the preset picker and + (the next effect not in the stack). */
 function EffectsExtra() {
   const effects = useSettings((s) => s.effects)
+  const base = useSettings((s) => s.effectPreset)
   const set = useSettings((s) => s.set)
   const free = EFFECT_DEFS.find((d) => !effects.some((l) => l.type === d.type))
   return (
     <div className="p-inline">
-      <Menu.Root>
-        <Menu.Trigger className="p-ghost p-menu-trigger">Presets</Menu.Trigger>
-        <Menu.Portal>
-          <Menu.Positioner className="pop-layer" side="bottom" align="end" sideOffset={6}>
-            <Menu.Popup className="pop p-menu" data-ui>
-              {EFFECT_PRESETS.map((p) => (
-                <Menu.Item key={p.id} className="p-menu-item" onClick={() => set({ effects: p.layers() })}>
-                  {p.name}
-                  <span className="fx-preset-hint">
-                    {p.layers().length ? p.layers().map((l) => effectDef(l.type).name).join(' · ') : 'No effects'}
-                  </span>
-                </Menu.Item>
-              ))}
-            </Menu.Popup>
-          </Menu.Positioner>
-        </Menu.Portal>
-      </Menu.Root>
+      <PresetPicker
+        label="Effects preset"
+        status={effectStatus(effects, base)}
+        items={EFFECT_PRESETS.map((p) => ({
+          id: p.id,
+          name: p.name,
+          hint: p.layers().length ? p.layers().map((l) => effectDef(l.type).name).join(' · ') : 'No effects',
+        }))}
+        onPick={(id) => {
+          const p = EFFECT_PRESETS.find((x) => x.id === id)
+          if (p) set({ effects: p.layers(), effectPreset: p.id })
+        }}
+      />
       <button
         type="button"
         className="dd-more fx-add"
@@ -527,6 +560,81 @@ function EffectsExtra() {
         </svg>
       </button>
     </div>
+  )
+}
+
+type PresetStatus = { id: string | null; name: string; edited: boolean }
+
+/**
+ * Which preset the swatches show, worked out from the swatches themselves: an exact
+ * match by name; the preset last loaded, "edited", while it keeps the same number of
+ * swatches; otherwise Custom. So Reset and a hand-rebuilt preset both read true.
+ */
+function colourStatus(colors: string[], base: string | null): PresetStatus {
+  const same = (a: string[], b: string[]) => a.length === b.length && a.every((c, i) => c.toLowerCase() === b[i].toLowerCase())
+  const exact = PRESETS.find((p) => same(presetColors(p.id), colors))
+  if (exact) return { id: exact.id, name: exact.name, edited: false }
+  const from = PRESETS.find((p) => p.id === base)
+  if (from && presetColors(from.id).length === colors.length) return { id: from.id, name: from.name, edited: true }
+  return { id: null, name: 'Custom', edited: false }
+}
+
+/** Likewise for effects: edited while the stack holds the same effects as the preset. */
+function effectStatus(effects: EffectLayer[], base: string | null): PresetStatus {
+  const key = (list: EffectLayer[]) => JSON.stringify(list.map((l) => [l.type, l.on, l.values]))
+  const now = key(effects)
+  const exact = EFFECT_PRESETS.find((p) => key(p.layers()) === now)
+  if (exact) return { id: exact.id, name: exact.name, edited: false }
+  const from = EFFECT_PRESETS.find((p) => p.id === base)
+  const types = (list: EffectLayer[]) => list.map((l) => l.type).sort().join(',')
+  if (from && from.layers().length > 0 && types(from.layers()) === types(effects)) {
+    return { id: from.id, name: from.name, edited: true }
+  }
+  return { id: null, name: 'Custom', edited: false }
+}
+
+/**
+ * A preset menu whose trigger names the active preset ("Dusk", "Lens (edited)",
+ * "Custom") and whose list ticks it, like the Export dropdowns. Picking the active
+ * preset again reverts any edits.
+ */
+function PresetPicker(props: {
+  label: string
+  status: PresetStatus
+  items: { id: string; name: string; hint?: string; chip?: string }[]
+  onPick: (id: string) => void
+}) {
+  const { status } = props
+  return (
+    <Menu.Root>
+      <Menu.Trigger className="p-ghost p-menu-trigger pp-trigger" aria-label={`${props.label}: ${status.name}${status.edited ? ', edited' : ''}`}>
+        <span className="pp-name">{status.name}</span>
+        {status.edited && <span className="pp-edited">(edited)</span>}
+        <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true">
+          <path d="M3 4.5l3 3 3-3" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round" />
+        </svg>
+      </Menu.Trigger>
+      <Menu.Portal>
+        <Menu.Positioner className="pop-layer" side="bottom" align="end" sideOffset={6}>
+          <Menu.Popup className="pop p-menu pp-menu" data-ui>
+            {props.items.map((p) => (
+              <Menu.Item key={p.id} className="p-menu-item pp-item" onClick={() => props.onPick(p.id)}>
+                <span className="pp-check" aria-hidden="true">
+                  {status.id === p.id && (
+                    <svg width="14" height="14" viewBox="0 0 14 14">
+                      <path d="M3 7.5l2.5 2.5L11 4.5" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+                    </svg>
+                  )}
+                </span>
+                {p.chip && <span className="p-menu-chip" style={{ background: p.chip }} />}
+                {p.name}
+                {p.hint && <span className="fx-preset-hint">{p.hint}</span>}
+              </Menu.Item>
+            ))}
+          </Menu.Popup>
+        </Menu.Positioner>
+      </Menu.Portal>
+    </Menu.Root>
   )
 }
 
@@ -599,6 +707,10 @@ function MoreOptions({ disabled }: { disabled: boolean }) {
               ]}
               onChange={(v) => s.set({ exportFps: Number(v) as 30 | 60 })}
             />
+            {s.loop && s.auto ? (
+              <p className="p-note">Loop is on: exports one {s.loopSeconds} s loop. Set its length in Motion.</p>
+            ) : (
+              <>
             <span className="p-label x-more-label">Length</span>
             <Segmented
               label="Length"
@@ -616,6 +728,8 @@ function MoreOptions({ disabled }: { disabled: boolean }) {
                 ? `Record counts down ${s.clipSeconds} s, then exports.`
                 : 'Record runs until you press Stop, then exports.'}
             </p>
+              </>
+            )}
           </Popover.Popup>
         </Popover.Positioner>
       </Popover.Portal>
@@ -778,23 +892,19 @@ function SliderRow(props: {
 
 /** Built-in palettes, as starting points that load into the swatches. */
 function PresetMenu() {
+  const colors = useSettings((s) => s.colors)
+  const base = useSettings((s) => s.colorPreset)
   const set = useSettings((s) => s.set)
   return (
-    <Menu.Root>
-      <Menu.Trigger className="p-ghost p-menu-trigger">Presets</Menu.Trigger>
-      <Menu.Portal>
-        <Menu.Positioner className="pop-layer" side="bottom" align="end" sideOffset={6}>
-          <Menu.Popup className="pop p-menu" data-ui>
-            {PRESETS.map((p) => (
-              <Menu.Item key={p.id} className="p-menu-item" onClick={() => set({ colors: presetColors(p.id) })}>
-                <span className="p-menu-chip" style={{ background: `linear-gradient(90deg, ${presetColors(p.id).join(', ')})` }} />
-                {p.name}
-              </Menu.Item>
-            ))}
-          </Menu.Popup>
-        </Menu.Positioner>
-      </Menu.Portal>
-    </Menu.Root>
+    <PresetPicker
+      label="Colour preset"
+      status={colourStatus(colors, base)}
+      items={PRESETS.map((p) => ({ id: p.id, name: p.name, chip: `linear-gradient(90deg, ${presetColors(p.id).join(', ')})` }))}
+      onPick={(id) => {
+        const p = PRESETS.find((x) => x.id === id)
+        if (p) set({ colors: presetColors(p.id), colorPreset: p.id })
+      }}
+    />
   )
 }
 

@@ -11,7 +11,77 @@ export type ExportFormat = 'png' | 'mp4' | 'frames'
 /** Screen size, or the frame's short side in pixels. */
 export type ExportSize = 'screen' | '1080' | '2160'
 
-type Job = { onProgress?: (done: number) => void; signal?: AbortSignal }
+type Job = {
+  onProgress?: (done: number) => void
+  signal?: AbortSignal
+  /** Loops: at most this many seconds to settle before the first frame. */
+  settleSeconds?: number
+  /** Filled in while rendering, for a loop: how well its end meets its start. */
+  probe?: LoopProbe
+}
+
+/**
+ * Watches a loop as it renders, on small copies of each frame. seam: the jump from the
+ * last frame back to the first, as a multiple of an ordinary frame-to-frame step (about 1
+ * means no visible seam). minCoverage: the sparsest frame's lit share of the picture.
+ */
+export class LoopProbe {
+  seam = 0
+  minCoverage = 1
+  /** Seconds the loop ran before its first frame, and whether it came round exactly. */
+  settleSeconds = 0
+  converged = false
+  private readonly small = document.createElement('canvas')
+  private readonly ctx: CanvasRenderingContext2D | null
+  private first: Uint8ClampedArray | null = null
+  private prev: Uint8ClampedArray | null = null
+  private stepSum = 0
+  private steps = 0
+
+  private readonly engine: Engine
+
+  constructor(engine: Engine) {
+    this.engine = engine
+    this.small.width = 96
+    this.small.height = 54
+    this.ctx = this.small.getContext('2d', { willReadFrequently: true })
+  }
+
+  settled(info: { seconds: number; settled: boolean }) {
+    this.settleSeconds = info.seconds
+    this.converged = info.settled
+  }
+
+  /** Call straight after a frame is drawn, before anything is awaited. */
+  frame(canvas: HTMLCanvasElement) {
+    this.minCoverage = Math.min(this.minCoverage, this.engine.coverage())
+    const ctx = this.ctx
+    if (!ctx) return
+    ctx.drawImage(canvas, 0, 0, this.small.width, this.small.height)
+    const px = ctx.getImageData(0, 0, this.small.width, this.small.height).data
+    if (!this.first) this.first = px
+    if (this.prev) {
+      this.stepSum += diff(this.prev, px)
+      this.steps += 1
+    }
+    this.prev = px
+  }
+
+  finish() {
+    if (!this.first || !this.prev || this.steps === 0) return
+    const typical = this.stepSum / this.steps
+    this.seam = diff(this.prev, this.first) / Math.max(typical, 1e-6)
+  }
+}
+
+/** Mean absolute difference of two RGBA images, 0..255. */
+function diff(a: Uint8ClampedArray, b: Uint8ClampedArray) {
+  let sum = 0
+  for (let i = 0; i < a.length; i += 4) {
+    sum += Math.abs(a[i] - b[i]) + Math.abs(a[i + 1] - b[i + 1]) + Math.abs(a[i + 2] - b[i + 2])
+  }
+  return sum / ((a.length / 4) * 3)
+}
 
 /** Export size for the frame's aspect: even numbers (video encoders need them). */
 export function exportDimensions(engine: Engine, size: ExportSize): { width: number; height: number } {
@@ -82,9 +152,15 @@ export async function exportMp4(
       fps,
       signal: job.signal,
       onProgress: job.onProgress,
+      settleSeconds: job.settleSeconds,
+      onSettled: (info) => job.probe?.settled(info),
       // add() captures the canvas immediately, then waits for the encoder to have room.
-      onFrame: (_canvas, index) => source.add(index / fps, 1 / fps),
+      onFrame: (canvas, index) => {
+        job.probe?.frame(canvas)
+        return source.add(index / fps, 1 / fps)
+      },
     })
+    job.probe?.finish()
     await output.finalize()
   } catch (error) {
     await output.cancel()
@@ -130,7 +206,10 @@ export async function exportFrames(
     fps,
     signal: job.signal,
     onProgress: job.onProgress,
+    settleSeconds: job.settleSeconds,
+    onSettled: (info) => job.probe?.settled(info),
     onFrame: async (canvas, index) => {
+      job.probe?.frame(canvas)
       ctx.drawImage(canvas, 0, 0)
       const png = await toPng(copy)
       // PNGs are already compressed: store them as they are.
@@ -139,6 +218,7 @@ export async function exportFrames(
       file.push(new Uint8Array(await png.arrayBuffer()), true)
     },
   })
+  job.probe?.finish()
   zip.end()
   await finished
   if (failure) throw failure

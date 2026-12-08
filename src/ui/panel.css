@@ -1676,3 +1676,48 @@
     min-height: 44px;
   }
 }
+
+/* ---- Preset pickers: the trigger names the active preset ------------------------- */
+
+.pp-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 170px;
+  white-space: nowrap;
+}
+
+.pp-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--ink);
+}
+
+.pp-edited {
+  color: var(--ink-3);
+}
+
+.pp-trigger svg {
+  flex: none;
+}
+
+.pp-trigger[data-popup-open] {
+  background: var(--fill-2);
+}
+
+.pp-menu {
+  min-width: 188px;
+}
+
+.pp-check {
+  display: grid;
+  place-items: center;
+  width: 14px;
+  flex: none;
+}
+
+/* Loop: its length sits under the switch; the note keeps clear of Brush size below. */
+.loop-note {
+  margin: 6px 0 10px;
+  line-height: 1.4;
+}
