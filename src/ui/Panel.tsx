@@ -59,7 +59,8 @@ export function Panel({ actions }: { actions: Actions }) {
 function SidePanel({ actions }: { actions: Actions }) {
   const s = useSettings()
   const open = s.panelOpen
-  const desktop = useMedia(DESKTOP_QUERY)
+  // Hands needs the camera: a computer, and not inside a frame (embeds block the camera).
+  const desktop = useMedia(DESKTOP_QUERY) && window.self === window.top
   // Folded sections, this visit only.
   const [folded, setFolded] = useState<Partial<Record<SectionId, boolean>>>({})
 

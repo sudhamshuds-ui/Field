@@ -241,6 +241,11 @@
   margin: 0;
 }
 
+/* Notes line up with row labels, 8 px in. */
+.p-stack > .p-note {
+  padding: 0 8px;
+}
+
 /* A row: label left, its value or control right. */
 .p-box {
   position: relative;
