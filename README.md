@@ -41,18 +41,18 @@ Tiles inside a shape are full size. Toward a shape's rim they step down in size,
 
 With the system's reduce-motion setting on, tiles hold still and ripples are calmer; painting and colour stay.
 
-## Hands (/hands)
+## Hands
 
-Open `/hands` on a computer with a camera to paint with your hands instead of the mouse. It is the same piece with the same controls; recording and export work as usual. Click **Turn on camera** and allow access.
+On a computer with a camera, **Hands › Camera** in the panel lets you paint with your hands instead of the mouse. Switching it on opens a small prompt; **Turn on camera** asks for access, and the X closes the prompt and switches Camera off again. `/hands` opens the page with Camera already switched on. Recording and export work as usual.
 
 - **Point** and move to paint. Your index fingertip is the brush, shown as a ring on the picture.
 - **Pinch** (thumb to index) to send a ripple, like a click.
 - **Make a fist** to lift the brush and move without painting.
 - **Two hands** paint two strokes at once.
 
-The card in the bottom-left shows what the camera sees, mirrored, with a dashed **reach box**: moving your hand across that box moves the brush across the whole picture. **Reach** sets its size (more or less arm movement). **Calibrate** sets it from two pinches, top-left then bottom-right corner, wherever is comfortable; **Reset** goes back to the default. Both are remembered in this browser.
+The card in the bottom-left shows what the camera sees, mirrored, with a dashed **reach box**: moving your hand across that box moves the brush across the whole picture. The box takes the canvas's shape (wide for 16:9, tall for 9:16), so it changes when you change the ratio. The arrow folds the card down to a button.
 
-Hand tracking is MediaPipe's Hand Landmarker, running in the page. The camera picture never leaves the computer. The model (`public/mediapipe/hand_landmarker.task`) is committed; its WebAssembly runtime is copied from `node_modules` into `public/mediapipe/wasm` before `npm run dev` and `npm run build` (`scripts/copy-mediapipe.mjs`). On phones and tablets the page says to use a computer instead.
+Hand tracking is MediaPipe's Hand Landmarker, running in the page. The camera picture never leaves the computer. The model (`public/mediapipe/hand_landmarker.task`) is committed; its WebAssembly runtime is copied from `node_modules` into `public/mediapipe/wasm` before `npm run dev` and `npm run build` (`scripts/copy-mediapipe.mjs`). Phones and tablets don't show the Hands section.
 
 ## How it works
 

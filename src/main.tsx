@@ -13,7 +13,7 @@ if (typeof CSS !== 'undefined' && CSS.supports('transition-timing-function', 'li
   document.documentElement.style.setProperty('--ease-field', FIELD_EASE_CSS)
 }
 
-// /hands: the same piece, painted with your hands through the camera (desktop only).
+// /hands: the same page with Hands › Camera switched on (desktop only).
 const hands = window.location.pathname.replace(/\/+$/, '') === '/hands'
 if (hands) document.title = 'Field · Hands'
 

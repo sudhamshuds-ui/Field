@@ -8,6 +8,7 @@ import { LoopProbe, exportDimensions, exportFrames, exportMp4, exportPng, type E
 import { useExport } from './exportState.ts'
 import { RecordingPill, RenderOverlay } from './ui/ExportOverlays.tsx'
 import { Panel } from './ui/Panel.tsx'
+import { DESKTOP_QUERY, useHands } from './hands/handsState.ts'
 
 export type Actions = {
   toggleFullscreen: () => void
@@ -33,7 +34,7 @@ export type Actions = {
  */
 const LOOP_SETTLE_MAX = 150
 
-/** The camera layer for /hands, loaded only there (it brings the hand-tracking runtime). */
+/** The camera layer, loaded the first time Hands › Camera is switched on (it brings the hand-tracking runtime). */
 const HandsLayer = lazy(() => import('./hands/HandsLayer.tsx'))
 
 /** Room left around a fixed-ratio canvas so its edge reads against the surround. */
@@ -48,6 +49,12 @@ export default function App({ hands = false }: { hands?: boolean }) {
   const panelOpen = useSettings((s) => s.panelOpen)
   const panelInstant = useSettings((s) => s.panelInstant)
   const viewport = useViewport()
+  const handsOn = useHands((s) => s.on)
+
+  // /hands opens with the camera switched on (on a computer; phones have no Hands section).
+  useEffect(() => {
+    if (hands && window.matchMedia(DESKTOP_QUERY).matches) useHands.getState().set({ on: true })
+  }, [hands])
 
   // Settings flow into the params object the engine reads every frame.
   useEffect(() => {
@@ -232,7 +239,7 @@ export default function App({ hands = false }: { hands?: boolean }) {
       <Panel actions={actions} />
       <RecordingPill onStop={actions.stopRecording} />
       <RenderOverlay onCancel={actions.cancelExport} />
-      {hands && (
+      {handsOn && !viewport.narrow && (
         <Suspense fallback={null}>
           <HandsLayer engineRef={engineRef} frame={frameRect(viewport, panelOpen, aspectRatio(aspect))} />
         </Suspense>

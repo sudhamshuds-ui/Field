@@ -829,6 +829,10 @@
   font-size: 11px;
 }
 
+.p-note-error {
+  color: #ffb4a8;
+}
+
 .p-note-full {
   flex-basis: 100%;
   margin-top: 2px;

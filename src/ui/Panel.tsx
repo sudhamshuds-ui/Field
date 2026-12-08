@@ -26,9 +26,10 @@ import { useNarrow } from './useNarrow.ts'
 import { clock, useElapsed, useExport } from '../exportState.ts'
 import type { ExportFormat, ExportSize } from '../lib/exporters.ts'
 import type { Actions } from '../App.tsx'
+import { DESKTOP_QUERY, useHands } from '../hands/handsState.ts'
 import './panel.css'
 
-type SectionId = 'motion' | 'tiles' | 'colours' | 'characters' | 'canvas' | 'effects' | 'export'
+type SectionId = 'motion' | 'hands' | 'tiles' | 'colours' | 'characters' | 'canvas' | 'effects' | 'export'
 
 type SectionDef = {
   id: SectionId
@@ -37,10 +38,13 @@ type SectionDef = {
   extra?: () => React.ReactNode
   Body: (props: { actions: Actions }) => React.ReactNode
   Icon: () => React.ReactNode
+  /** Only in the side panel on a computer (a mouse or trackpad), never in the phone menu. */
+  desktopOnly?: boolean
 }
 
 const SECTIONS: SectionDef[] = [
   { id: 'motion', title: 'Motion', Body: MotionBody, Icon: MotionIcon },
+  { id: 'hands', title: 'Hands', Body: HandsBody, Icon: HandIcon, desktopOnly: true },
   { id: 'tiles', title: 'Tiles', Body: TilesBody, Icon: TilesIcon },
   { id: 'colours', title: 'Colours', extra: () => <PresetMenu />, Body: () => <Swatches />, Icon: ColoursIcon },
   { id: 'characters', title: 'Characters', Body: CharactersBody, Icon: CharactersIcon },
@@ -58,6 +62,7 @@ export function Panel({ actions }: { actions: Actions }) {
 function SidePanel({ actions }: { actions: Actions }) {
   const s = useSettings()
   const open = s.panelOpen
+  const desktop = useMedia(DESKTOP_QUERY)
 
   return (
     <>
@@ -86,7 +91,7 @@ function SidePanel({ actions }: { actions: Actions }) {
           <span className="p-title">Field</span>
         </header>
 
-        {SECTIONS.map(({ id, title, extra, Body }) => (
+        {SECTIONS.filter((x) => desktop || !x.desktopOnly).map(({ id, title, extra, Body }) => (
           <section key={id} className="p-section">
             {extra ? (
               <div className="p-row p-row-head">
@@ -160,7 +165,7 @@ function PhoneMenu({ actions }: { actions: Actions }) {
               <div className="mm-page" key="list" data-dir="out">
                 <Popover.Title className="mm-list-title">Field</Popover.Title>
                 <ul className="mm-list">
-                  {SECTIONS.map(({ id, title, Icon }) => (
+                  {SECTIONS.filter((x) => !x.desktopOnly).map(({ id, title, Icon }) => (
                     <li key={id}>
                       <button type="button" className="mm-row" onClick={() => setSection(id)}>
                         <Icon />
@@ -176,6 +181,42 @@ function PhoneMenu({ actions }: { actions: Actions }) {
         </Popover.Positioner>
       </Popover.Portal>
     </Popover.Root>
+  )
+}
+
+/** Hands: the camera switch. On, your hands paint through the camera (src/hands). */
+function HandsBody() {
+  const h = useHands()
+  return (
+    <>
+      <div className="p-row">
+        <label className="p-label" htmlFor="p-hands">
+          Camera
+        </label>
+        <span className="p-inline">
+          <Switch.Root
+            id="p-hands"
+            className="p-switch"
+            checked={h.on}
+            onCheckedChange={(v) => h.set(v ? { on: true, error: null, collapsed: false } : { on: false })}
+          >
+            <Switch.Thumb className="p-switch-thumb" />
+          </Switch.Root>
+        </span>
+      </div>
+      {h.status === 'running' && <p className="p-note">Point to paint, pinch for a ripple, make a fist to lift.</p>}
+    </>
+  )
+}
+
+function useMedia(query: string) {
+  return useSyncExternalStore(
+    (notify) => {
+      const mq = window.matchMedia(query)
+      mq.addEventListener('change', notify)
+      return () => mq.removeEventListener('change', notify)
+    },
+    () => window.matchMedia(query).matches,
   )
 }
 
@@ -799,6 +840,13 @@ function CloseIcon() {
   return (
     <Svg>
       <path d="M18 6L6 18M6 6l12 12" />
+    </Svg>
+  )
+}
+function HandIcon() {
+  return (
+    <Svg>
+      <path d="M8 13V5.5a1.5 1.5 0 0 1 3 0V12M11 11V4.5a1.5 1.5 0 0 1 3 0V12M14 11.5V6a1.5 1.5 0 0 1 3 0v7a7 7 0 0 1-7 7 6 6 0 0 1-5-2.7L3.3 14a1.5 1.5 0 0 1 2.4-1.8L8 15" />
     </Svg>
   )
 }

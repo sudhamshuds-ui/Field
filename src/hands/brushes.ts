@@ -2,14 +2,12 @@ import { OneEuro } from './oneEuro.ts'
 import type { Point, SeenHand, TrackerFrame } from './tracker.ts'
 
 /**
- * The reach box: the part of the (mirrored) camera picture that maps onto the whole
- * frame, as fractions of the picture. Your hand can't comfortably reach the camera's
- * edges, so a box in the middle covers the frame. With h null the box keeps the frame's
- * shape, so a hand moving 1 cm sideways or 1 cm up moves the brush the same distance.
+ * The reach box: the middle of the (mirrored) camera picture, which maps onto the whole
+ * frame. Your hand can't comfortably reach the camera's edges, so a box in the middle
+ * covers the frame. It keeps the frame's shape (wide for 16:9, tall for 9:16), so a hand
+ * moving 1 cm sideways or 1 cm up moves the brush the same distance.
  */
-export type Reach = { cx: number; cy: number; w: number; h: number | null }
-
-export const DEFAULT_REACH: Reach = { cx: 0.5, cy: 0.5, w: 0.6, h: null }
+const REACH_W = 0.6
 
 /** What a brush is doing: painting (open hand or pointing) or lifted (a fist). */
 export type Pose = 'paint' | 'lift'
@@ -31,7 +29,6 @@ export type Geometry = {
   frameH: number
   /** Camera picture width / height. */
   videoAspect: number
-  reach: Reach
 }
 
 /** Feed a hand to the engine: a frame position, or null to lift it. */
@@ -118,10 +115,6 @@ type HandState = {
 export class Brushes {
   private hands = new Map<number, HandState>()
   private lastTick = performance.now()
-  /** While calibrating, hands are followed but never paint. */
-  paused = false
-  /** Called on every pinch, with the index fingertip in the mirrored camera picture. */
-  onPinch: ((raw: Point) => void) | null = null
 
   private feed: Feed
   private geometry: () => Geometry
@@ -264,7 +257,6 @@ export class Brushes {
         h.hy = before.y
         h.holdUntil = now + PINCH_HOLD_MS
         h.clickPending = true
-        this.onPinch?.(tip)
       } else if (h.pinching && gap > PINCH_OUT) {
         h.pinching = false
         h.hx = h.sx
@@ -295,7 +287,7 @@ export class Brushes {
       h.sy += (h.ty - h.sy) * k
       const u = h.sx / Math.max(1, geo.frameW)
       const v = h.sy / Math.max(1, geo.frameH)
-      const paints = h.pose === 'paint' && !this.paused
+      const paints = h.pose === 'paint'
       if (paints) {
         const moved = !h.fed || Math.hypot(h.sx - h.fed.x, h.sy - h.fed.y) > 0.5
         if (moved || h.clickPending) {
@@ -312,11 +304,6 @@ export class Brushes {
     return views
   }
 
-  /** Each hand's index fingertip in the camera picture. */
-  rawTips(): Point[] {
-    return [...this.hands.values()].map((h) => h.raw)
-  }
-
   private drop(id: number) {
     const h = this.hands.get(id)
     if (!h) return
@@ -330,20 +317,16 @@ export class Brushes {
   }
 }
 
-/** The reach box in the camera picture, its shape settled. */
+/** The reach box in the camera picture (fractions of it), in the frame's shape. */
 export function reachBox(geo: Geometry) {
-  const r = geo.reach
-  let w = r.w
-  let h = r.h ?? (w * geo.videoAspect) / Math.max(0.1, geo.frameW / Math.max(1, geo.frameH))
+  let w = REACH_W
+  let h = (w * geo.videoAspect) / Math.max(0.1, geo.frameW / Math.max(1, geo.frameH))
   // Too tall to fit the picture: shrink both, keeping the shape.
   if (h > 0.96) {
     w *= 0.96 / h
     h = 0.96
   }
-  w = Math.min(w, 0.98)
-  const x0 = Math.min(1 - w, Math.max(0, r.cx - w / 2))
-  const y0 = Math.min(1 - h, Math.max(0, r.cy - h / 2))
-  return { x0, y0, w, h }
+  return { x0: 0.5 - w / 2, y0: 0.5 - h / 2, w, h }
 }
 
 /**

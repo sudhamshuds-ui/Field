@@ -1,16 +1,9 @@
 import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react'
 import type { Engine, FrameRect } from '../engine/createEngine.ts'
-import { Brushes, DEFAULT_REACH, reachBox, type BrushView, type Reach } from './brushes.ts'
-import { CameraError, HandTracker, type Point, type TrackerFrame } from './tracker.ts'
+import { Brushes, reachBox, type BrushView } from './brushes.ts'
+import { useHands } from './handsState.ts'
+import { CameraError, HandTracker, type TrackerFrame } from './tracker.ts'
 import './hands.css'
-
-type Status = 'intro' | 'starting' | 'running' | 'error'
-
-/** Calibrating: which corner is next, and where the first one was. */
-type Calibration = { step: 'tl' | 'br'; first: Point | null; note: string | null }
-
-const REACH_KEY = 'field-hands-reach'
-const PREVIEW_KEY = 'field-hands-preview'
 
 /** The bones of a hand, for the preview (MediaPipe's landmark order). */
 const BONES: [number, number][] = [
@@ -21,145 +14,150 @@ const BONES: [number, number][] = [
   [13, 17], [0, 17], [17, 18], [18, 19], [19, 20],
 ]
 
-const PREVIEW_W = 232
+const PREVIEW_W = 220
+
+/** The reach box as drawn on the preview, easing toward the frame's shape. */
+type Box = { x0: number; y0: number; w: number; h: number }
 
 /**
- * The /hands page's camera layer: asks for the camera, tracks up to two hands, and feeds
- * each as a brush into the engine (painting, ripples and recording work as with a mouse).
- * Shows a dot where each fingertip points, and a small mirrored preview with the reach
- * box, so you can see what the camera sees.
+ * The camera layer, mounted while the Hands › Camera switch is on: it starts the camera
+ * and tracks up to two hands, feeding each as a brush into the engine (painting, ripples
+ * and recording work as with a mouse). It shows a ring where each fingertip points, and
+ * a small mirrored preview with the reach box, which folds down to a button.
  */
 export default function HandsLayer({ engineRef, frame }: { engineRef: RefObject<Engine | null>; frame: FrameRect }) {
-  const desktop = useDesktop()
-  const [status, setStatus] = useState<Status>('intro')
-  const [error, setError] = useState<string | null>(null)
-  const [handCount, setHandCount] = useState(0)
-  const [preview, setPreview] = useState(() => localStorage.getItem(PREVIEW_KEY) !== 'off')
-  const [reach, setReach] = useState<Reach>(loadReach)
-  const [calib, setCalib] = useState<Calibration | null>(null)
+  const status = useHands((s) => s.status)
+  const error = useHands((s) => s.error)
+  const set = useHands((s) => s.set)
+  // The camera starts only from the prompt's button: the browser asks for access then.
+  const [started, setStarted] = useState(false)
+  useEffect(() => {
+    if (!started) set({ status: 'off' })
+  }, [started, set])
 
-  // The per-frame loop and the tracker read these; kept in step after each render.
+  const centre = { left: frame.left + frame.width / 2, top: frame.top + frame.height / 2 }
+  return (
+    <>
+      {started && <Camera engineRef={engineRef} frame={frame} onFail={() => setStarted(false)} />}
+      {status !== 'running' && (
+        <div className="hands-prompt" data-ui style={centre} role="dialog" aria-labelledby="hands-prompt-title">
+          <button type="button" className="hands-close" onClick={() => set({ on: false, error: null })} aria-label="Close and switch the camera off">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" aria-hidden="true">
+              <path d="M6 6l12 12M18 6L6 18" />
+            </svg>
+          </button>
+          <h2 id="hands-prompt-title" className="hands-title">
+            Control with hands
+          </h2>
+          {error && (
+            <p className="hands-error" role="alert">
+              {error}
+            </p>
+          )}
+          <button
+            type="button"
+            className="p-btn p-primary hands-start"
+            disabled={status === 'starting'}
+            onClick={() => {
+              set({ error: null })
+              setStarted(true)
+            }}
+          >
+            {status === 'starting' ? 'Starting camera…' : error ? 'Try again' : 'Turn on camera'}
+          </button>
+        </div>
+      )}
+    </>
+  )
+}
+
+/** The running camera: tracker, brushes, fingertip rings and the preview card. */
+function Camera({ engineRef, frame, onFail }: { engineRef: RefObject<Engine | null>; frame: FrameRect; onFail: () => void }) {
+  const status = useHands((s) => s.status)
+  const collapsed = useHands((s) => s.collapsed)
+  const set = useHands((s) => s.set)
+
   const frameRef = useRef(frame)
-  const reachRef = useRef(reach)
-  const calibRef = useRef<Calibration | null>(null)
   useLayoutEffect(() => {
     frameRef.current = frame
-    reachRef.current = reach
-    calibRef.current = calib
   })
   const trackerRef = useRef<HandTracker | null>(null)
   const brushesRef = useRef<Brushes | null>(null)
   const lastFrame = useRef<TrackerFrame | null>(null)
   const dotsRef = useRef<HTMLCanvasElement>(null)
   const previewRef = useRef<HTMLCanvasElement>(null)
+  const collapsedRef = useRef(collapsed)
+  useLayoutEffect(() => {
+    collapsedRef.current = collapsed
+  })
 
+  const onFailRef = useRef(onFail)
+  useLayoutEffect(() => {
+    onFailRef.current = onFail
+  })
+
+  // Mounted: start the camera. Unmounted (the switch off): stop it and lift every brush.
   useEffect(() => {
-    localStorage.setItem(REACH_KEY, JSON.stringify(reach))
-  }, [reach])
-  useEffect(() => {
-    localStorage.setItem(PREVIEW_KEY, preview ? 'on' : 'off')
-  }, [preview])
-
-  const stop = () => {
-    trackerRef.current?.stop()
-    trackerRef.current = null
-    brushesRef.current?.clear()
-    brushesRef.current = null
-    lastFrame.current = null
-    setCalib(null)
-    setHandCount(0)
-  }
-
-  const start = async () => {
-    stop()
-    setStatus('starting')
-    setError(null)
-    const brushes = new Brushes(
-      (id, at) => engineRef.current?.feedExtra(id, at),
-      () => {
-        const video = tracker.video
-        return {
-          frameW: frameRef.current.width,
-          frameH: frameRef.current.height,
-          videoAspect: video.videoWidth > 0 ? video.videoWidth / Math.max(1, video.videoHeight) : 4 / 3,
-          reach: reachRef.current,
-        }
-      },
-    )
+    let alive = true
     const tracker = new HandTracker((f) => {
       lastFrame.current = f
       brushes.see(f)
     })
+    const brushes = new Brushes(
+      (id, at) => engineRef.current?.feedExtra(id, at),
+      () => geometry(frameRef.current, tracker.video),
+    )
     trackerRef.current = tracker
     brushesRef.current = brushes
-    try {
-      await tracker.start()
-      if (trackerRef.current !== tracker) return
-      setStatus('running')
-    } catch (e) {
-      if (trackerRef.current !== tracker) return
-      stop()
-      setError(e instanceof CameraError ? e.message : 'The camera could not start.')
-      setStatus('error')
+    set({ status: 'starting', error: null })
+    tracker.start().then(
+      () => alive && set({ status: 'running' }),
+      (e: unknown) => {
+        if (!alive) return
+        set({ error: e instanceof CameraError ? e.message : 'The camera could not start.' })
+        onFailRef.current()
+      },
+    )
+    return () => {
+      alive = false
+      tracker.stop()
+      brushes.clear()
+      trackerRef.current = null
+      brushesRef.current = null
+      lastFrame.current = null
+      useHands.getState().set({ status: 'off' })
     }
-  }
+  }, [engineRef, set])
 
-  // Leaving the page turns the camera off.
-  useEffect(() => () => stop(), [])
-
-  // Calibrating: brushes follow your hand but never paint; each pinch sets a corner.
-  useEffect(() => {
-    const brushes = brushesRef.current
-    if (!brushes) return
-    brushes.paused = calib != null
-    brushes.onPinch = calib
-      ? (raw) => {
-          const c = calibRef.current
-          if (!c) return
-          if (c.step === 'tl') {
-            setCalib({ step: 'br', first: raw, note: null })
-            return
-          }
-          const a = c.first ?? raw
-          const w = Math.abs(raw.x - a.x)
-          const h = Math.abs(raw.y - a.y)
-          if (w < 0.12 || h < 0.12) {
-            setCalib({ step: 'tl', first: null, note: 'Those were too close together. Reach a little further and try again.' })
-            return
-          }
-          setReach({ cx: (raw.x + a.x) / 2, cy: (raw.y + a.y) / 2, w, h })
-          setCalib(null)
-        }
-      : null
-  }, [calib, status])
-
-  // Every screen frame: move the brushes, draw the fingertip dots and the preview.
+  // Every screen frame: move the brushes, draw the fingertip rings and the preview.
   useEffect(() => {
     if (status !== 'running') return
     let raf = 0
-    let shownCount = -1
+    let last = performance.now()
+    let box: Box | null = null
     const draw = (now: number) => {
       raf = requestAnimationFrame(draw)
+      const dt = Math.min(0.1, (now - last) / 1000)
+      last = now
       const brushes = brushesRef.current
-      if (!brushes) return
-      const views = brushes.tick(now)
-      if (views.length !== shownCount) {
-        shownCount = views.length
-        setHandCount(views.length)
-      }
-      drawDots(dotsRef.current, views, frameRef.current, calibRef.current, now)
       const tracker = trackerRef.current
-      if (tracker && previewRef.current) drawPreview(previewRef.current, tracker.video, lastFrame.current, reachRef.current, frameRef.current)
+      if (!brushes || !tracker) return
+      const views = brushes.tick(now)
+      drawDots(dotsRef.current, views, frameRef.current, now)
+      // The box follows a canvas ratio change on the frame's own ~320 ms ease.
+      const target = reachBox(geometry(frameRef.current, tracker.video))
+      box = box ? approach(box, target, 1 - Math.exp(-dt / 0.07)) : target
+      if (previewRef.current && !collapsedRef.current) drawPreview(previewRef.current, tracker.video, lastFrame.current, box)
     }
     raf = requestAnimationFrame(draw)
     const dots = dotsRef.current
     return () => {
       cancelAnimationFrame(raf)
-      clearCanvas(dots)
+      dots?.getContext('2d')?.clearRect(0, 0, dots.width, dots.height)
     }
   }, [status])
 
-  // Keep the dot layer at the window's size and resolution.
+  // Keep the ring layer at the window's size and resolution.
   useEffect(() => {
     const canvas = dotsRef.current
     if (!canvas) return
@@ -173,115 +171,28 @@ export default function HandsLayer({ engineRef, frame }: { engineRef: RefObject<
     return () => window.removeEventListener('resize', fit)
   }, [])
 
-  const reachLabel = reach.h != null ? 'Calibrated' : 'Reach'
-  const centre = { left: frame.left + frame.width / 2, top: frame.top + frame.height / 2 }
-
+  const running = status === 'running'
   return (
     <>
       <canvas ref={dotsRef} className="hands-dots" aria-hidden="true" />
-
-      {status !== 'running' && (
-        <div className="hands-intro" data-ui style={centre}>
-          <h1 className="hands-title">Paint with your hands</h1>
-          {!desktop ? (
-            <>
-              <p>Hands needs a computer with a camera. Open this page on a Mac or PC.</p>
-              <a className="p-btn hands-btn" href="/">
-                Use touch instead
-              </a>
-            </>
-          ) : (
-            <>
-              <ul className="hands-how">
-                <li>
-                  <b>Point</b> and move to paint.
-                </li>
-                <li>
-                  <b>Pinch</b> to send a ripple.
-                </li>
-                <li>
-                  <b>Make a fist</b> to lift the brush.
-                </li>
-                <li>Two hands paint two strokes.</li>
-              </ul>
-              <p className="hands-note">The camera picture stays on this computer. It is never recorded or uploaded.</p>
-              {error && (
-                <p className="hands-error" role="alert">
-                  {error}
-                </p>
-              )}
-              <button type="button" className="p-btn p-primary hands-btn" disabled={status === 'starting'} onClick={() => void start()}>
-                {status === 'starting' ? 'Starting camera…' : error ? 'Try again' : 'Turn on camera'}
-              </button>
-              <a className="hands-link" href="/">
-                Use the mouse instead
-              </a>
-            </>
-          )}
-        </div>
-      )}
-
-      {status === 'running' && (
-        <div className="hands-card" data-ui data-preview={preview ? 'on' : 'off'}>
-          <div className="hands-row">
-            <span className="hands-status" role="status">
-              <span className="hands-led" data-on={handCount > 0} aria-hidden="true" />
-              {handCount === 0 ? 'Show a hand' : handCount === 1 ? '1 hand' : '2 hands'}
-            </span>
-            <button type="button" className="p-ghost" onClick={() => setPreview((p) => !p)} aria-pressed={preview}>
-              {preview ? 'Hide' : 'Show'}
-            </button>
-            <button
-              type="button"
-              className="p-ghost"
-              onClick={() => {
-                stop()
-                setStatus('intro')
-              }}
-            >
-              Camera off
+      {running && (
+        <div className="hands-dock" data-ui data-collapsed={collapsed}>
+          <div className="hands-card" inert={collapsed}>
+            <canvas ref={previewRef} className="hands-preview" aria-label="Camera preview, mirrored, with the reach box" role="img" />
+            <button type="button" className="hands-fold" onClick={() => set({ collapsed: true })} aria-label="Hide camera preview" aria-expanded={true}>
+              <Chevron down />
             </button>
           </div>
-          {preview && (
-            <>
-              <canvas ref={previewRef} className="hands-preview" />
-              <label className="hands-reach">
-                <span>{reachLabel}</span>
-                <input
-                  type="range"
-                  min={0.3}
-                  max={0.95}
-                  step={0.01}
-                  value={reach.w}
-                  aria-label="How far your hand moves to cross the picture"
-                  onChange={(e) => {
-                    const w = Number(e.target.value)
-                    setReach((r) => ({ ...r, w, h: r.h != null ? r.h * (w / r.w) : null }))
-                  }}
-                />
-              </label>
-              <div className="hands-row">
-                <button type="button" className="p-btn" onClick={() => setCalib({ step: 'tl', first: null, note: null })}>
-                  Calibrate
-                </button>
-                <button type="button" className="p-btn" onClick={() => setReach(DEFAULT_REACH)} disabled={sameReach(reach, DEFAULT_REACH)}>
-                  Reset
-                </button>
-              </div>
-            </>
-          )}
-        </div>
-      )}
-
-      {calib && (
-        <div className="hands-calib" data-ui style={{ left: centre.left, top: frame.top + frame.height * 0.32 }} role="dialog" aria-label="Calibrate">
-          <p className="hands-calib-step">{calib.step === 'tl' ? '1 of 2' : '2 of 2'}</p>
-          <p>
-            Point where the <b>{calib.step === 'tl' ? 'top-left' : 'bottom-right'}</b> corner should be, comfortably, then pinch.
-          </p>
-          {calib.note && <p className="hands-error">{calib.note}</p>}
-          <button type="button" className="p-btn" onClick={() => setCalib(null)}>
-            Cancel
+          <button
+            type="button"
+            className="hands-unfold"
+            onClick={() => set({ collapsed: false })}
+            aria-label="Show camera preview"
+            aria-expanded={false}
+            tabIndex={collapsed ? 0 : -1}
+            aria-hidden={!collapsed}
+          >
+            <Chevron />
           </button>
         </div>
       )}
@@ -289,55 +200,37 @@ export default function HandsLayer({ engineRef, frame }: { engineRef: RefObject<
   )
 }
 
-/** A computer: a fine pointer (mouse or trackpad) and a screen wider than a phone's. */
-function useDesktop() {
-  const [desktop] = useState(() => window.matchMedia('(pointer: fine)').matches && window.innerWidth >= 900)
-  return desktop
-}
-
-function loadReach(): Reach {
-  try {
-    const r = JSON.parse(localStorage.getItem(REACH_KEY) ?? 'null') as Reach | null
-    if (r && [r.cx, r.cy, r.w].every((n) => typeof n === 'number' && Number.isFinite(n))) return { cx: r.cx, cy: r.cy, w: r.w, h: typeof r.h === 'number' ? r.h : null }
-  } catch {
-    // A bad saved value: start from the default.
+function geometry(frame: FrameRect, video: HTMLVideoElement) {
+  return {
+    frameW: frame.width,
+    frameH: frame.height,
+    videoAspect: video.videoWidth > 0 ? video.videoWidth / Math.max(1, video.videoHeight) : 4 / 3,
   }
-  return DEFAULT_REACH
 }
 
-function sameReach(a: Reach, b: Reach) {
-  return a.cx === b.cx && a.cy === b.cy && a.w === b.w && a.h === b.h
+function approach(a: Box, b: Box, k: number): Box {
+  return { x0: a.x0 + (b.x0 - a.x0) * k, y0: a.y0 + (b.y0 - a.y0) * k, w: a.w + (b.w - a.w) * k, h: a.h + (b.h - a.h) * k }
 }
 
-function clearCanvas(canvas: HTMLCanvasElement | null) {
-  canvas?.getContext('2d')?.clearRect(0, 0, canvas.width, canvas.height)
+function Chevron({ down = false }: { down?: boolean }) {
+  return (
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d={down ? 'M6 9l6 6 6-6' : 'M6 15l6-6 6 6'} />
+    </svg>
+  )
 }
 
 /** A soft ring where each fingertip points: solid while painting, faint while lifted, a flash on a pinch. */
-function drawDots(canvas: HTMLCanvasElement | null, views: BrushView[], frame: FrameRect, calib: Calibration | null, now: number) {
+function drawDots(canvas: HTMLCanvasElement | null, views: BrushView[], frame: FrameRect, now: number) {
   const ctx = canvas?.getContext('2d')
   if (!canvas || !ctx) return
   const dpr = window.devicePixelRatio || 1
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
   ctx.clearRect(0, 0, canvas.width, canvas.height)
-
-  if (calib) {
-    // The corner to point at, breathing gently.
-    const inset = 28
-    const x = calib.step === 'tl' ? frame.left + inset : frame.left + frame.width - inset
-    const y = calib.step === 'tl' ? frame.top + inset : frame.top + frame.height - inset
-    const pulse = 0.5 + 0.5 * Math.sin(now / 260)
-    ctx.strokeStyle = `rgba(255,255,255,${0.45 + 0.4 * pulse})`
-    ctx.lineWidth = 2
-    ctx.beginPath()
-    ctx.arc(x, y, 14 + 4 * pulse, 0, Math.PI * 2)
-    ctx.stroke()
-  }
-
   for (const b of views) {
     const x = frame.left + b.u * frame.width
     const y = frame.top + b.v * frame.height
-    const lifted = b.pose === 'lift' || calib != null
+    const lifted = b.pose === 'lift'
     ctx.save()
     ctx.shadowColor = 'rgba(255,255,255,0.55)'
     ctx.shadowBlur = lifted ? 0 : 12
@@ -367,7 +260,7 @@ function drawDots(canvas: HTMLCanvasElement | null, views: BrushView[], frame: F
 }
 
 /** The mirrored camera picture, the reach box, and each hand's bones. */
-function drawPreview(canvas: HTMLCanvasElement, video: HTMLVideoElement, f: TrackerFrame | null, reach: Reach, frame: FrameRect) {
+function drawPreview(canvas: HTMLCanvasElement, video: HTMLVideoElement, f: TrackerFrame | null, box: Box) {
   const ctx = canvas.getContext('2d')
   if (!ctx) return
   const vw = video.videoWidth || 4
@@ -386,14 +279,16 @@ function drawPreview(canvas: HTMLCanvasElement, video: HTMLVideoElement, f: Trac
   ctx.scale(-1, 1)
   if (video.readyState >= 2) ctx.drawImage(video, 0, 0, w, h)
   ctx.restore()
-  ctx.fillStyle = 'rgba(8,8,12,0.45)'
-  ctx.fillRect(0, 0, w, h)
-
-  const box = reachBox({ frameW: frame.width, frameH: frame.height, videoAspect: vw / vh, reach })
-  ctx.strokeStyle = 'rgba(255,255,255,0.55)'
+  // Dim outside the reach box, so the part that maps onto the picture stands out.
+  ctx.fillStyle = 'rgba(8,8,12,0.55)'
+  ctx.beginPath()
+  ctx.rect(0, 0, w, h)
+  ctx.rect(box.x0 * w, box.y0 * h, box.w * w, box.h * h)
+  ctx.fill('evenodd')
+  ctx.strokeStyle = 'rgba(255,255,255,0.6)'
   ctx.lineWidth = 1
   ctx.setLineDash([4, 4])
-  ctx.strokeRect(box.x0 * w + 0.5, box.y0 * h + 0.5, box.w * w, box.h * h)
+  ctx.strokeRect(box.x0 * w + 0.5, box.y0 * h + 0.5, box.w * w - 1, box.h * h - 1)
   ctx.setLineDash([])
 
   if (!f) return
