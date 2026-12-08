@@ -58,6 +58,9 @@ type Store = Settings & {
   panelOpen: boolean
   /** True when the last open/close came from the keyboard (shown without animation). */
   panelInstant: boolean
+  /** Export's ••• : frame rate and length shown in place. */
+  exportMore: boolean
+  setExportMore: (open: boolean) => void
   set: (patch: Partial<Settings>) => void
   togglePanel: (fromKeyboard: boolean) => void
   reset: () => void
@@ -113,14 +116,12 @@ export const useSettings = create<Store>((set) => ({
   ...defaults(),
   panelOpen: true,
   panelInstant: false,
+  exportMore: false,
+  setExportMore: (open) => set({ exportMore: open }),
   set: (patch) => set(patch),
   togglePanel: (fromKeyboard) => set((s) => ({ panelOpen: !s.panelOpen, panelInstant: fromKeyboard })),
   reset: () => set(defaults()),
 }))
-
-export function randomSeed(): number {
-  return Math.floor(Math.random() * 1000)
-}
 
 const HEX = /^#?([0-9a-f]{8}|[0-9a-f]{6}|[0-9a-f]{3})$/i
 

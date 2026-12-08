@@ -1,6 +1,4 @@
 import { useRef, useState, useSyncExternalStore } from 'react'
-import { Slider } from '@base-ui/react/slider'
-import { Switch } from '@base-ui/react/switch'
 import { NumberField } from '@base-ui/react/number-field'
 import { ToggleGroup } from '@base-ui/react/toggle-group'
 import { Toggle } from '@base-ui/react/toggle'
@@ -15,7 +13,6 @@ import {
   PRESETS,
   clipToken,
   presetColors,
-  randomSeed,
   useSettings,
   type Aspect,
   type Characters,
@@ -50,7 +47,7 @@ const SECTIONS: SectionDef[] = [
   { id: 'characters', title: 'Characters', Body: CharactersBody, Icon: CharactersIcon },
   { id: 'canvas', title: 'Canvas', Body: CanvasBody, Icon: CanvasIcon },
   { id: 'effects', title: 'Effects', extra: () => <EffectsExtra />, Body: () => <EffectsBody />, Icon: EffectsIcon },
-  { id: 'export', title: 'Export', Body: ExportBody, Icon: ExportIcon },
+  { id: 'export', title: 'Export', extra: () => <MoreToggle />, Body: ExportBody, Icon: ExportIcon },
 ]
 
 /** The side panel on larger screens, the tab bar and sheets on phones. */
@@ -63,6 +60,8 @@ function SidePanel({ actions }: { actions: Actions }) {
   const s = useSettings()
   const open = s.panelOpen
   const desktop = useMedia(DESKTOP_QUERY)
+  // Folded sections, this visit only.
+  const [folded, setFolded] = useState<Partial<Record<SectionId, boolean>>>({})
 
   return (
     <>
@@ -91,19 +90,37 @@ function SidePanel({ actions }: { actions: Actions }) {
           <span className="p-title">Field</span>
         </header>
 
-        {SECTIONS.filter((x) => desktop || !x.desktopOnly).map(({ id, title, extra, Body }) => (
-          <section key={id} className="p-section">
-            {extra ? (
-              <div className="p-row p-row-head">
-                <h2>{title}</h2>
-                {extra()}
+        {SECTIONS.filter((x) => desktop || !x.desktopOnly).map(({ id, title, extra, Body }) => {
+          const fold = id !== 'export'
+          const isFolded = fold && folded[id] === true
+          const toggle = () => setFolded((f) => ({ ...f, [id]: !f[id] }))
+          return (
+            <section key={id} className="p-section" data-folded={isFolded || undefined}>
+              <div className="p-sec-head">
+                {fold ? (
+                  <h2>
+                    <button type="button" className="p-sec-title" onClick={toggle} aria-expanded={!isFolded}>
+                      {title}
+                    </button>
+                  </h2>
+                ) : (
+                  <h2>{title}</h2>
+                )}
+                {extra?.()}
+                {fold && (
+                  <button type="button" className="p-icon p-fold" onClick={toggle} tabIndex={-1} aria-hidden="true">
+                    <ChevronUpIcon />
+                  </button>
+                )}
               </div>
-            ) : (
-              <h2>{title}</h2>
-            )}
-            <Body actions={actions} />
-          </section>
-        ))}
+              {!isFolded && (
+                <div className="p-stack">
+                  <Body actions={actions} />
+                </div>
+              )}
+            </section>
+          )
+        })}
 
         <footer className="p-foot">
           <button type="button" className="p-ghost" onClick={s.reset}>
@@ -152,7 +169,7 @@ function PhoneMenu({ actions }: { actions: Actions }) {
                   <Popover.Title className="mm-title">{current.title}</Popover.Title>
                   <span className="mm-extra">{current.extra?.()}</span>
                 </div>
-                <div className="mm-body">
+                <div className="mm-body p-stack">
                   <current.Body actions={actions} />
                   {current.id === 'export' && (
                     <button type="button" className="p-ghost m-reset" onClick={reset}>
@@ -186,26 +203,9 @@ function PhoneMenu({ actions }: { actions: Actions }) {
 
 /** Hands: the camera switch. On, your hands paint through the camera (src/hands). */
 function HandsBody() {
-  const h = useHands()
-  return (
-    <>
-      <div className="p-row">
-        <label className="p-label" htmlFor="p-hands">
-          Camera
-        </label>
-        <span className="p-inline">
-          <Switch.Root
-            id="p-hands"
-            className="p-switch"
-            checked={h.on}
-            onCheckedChange={(v) => h.set(v ? { on: true, error: null, collapsed: false } : { on: false })}
-          >
-            <Switch.Thumb className="p-switch-thumb" />
-          </Switch.Root>
-        </span>
-      </div>
-    </>
-  )
+  const on = useHands((h) => h.on)
+  const set = useHands((h) => h.set)
+  return <ToggleRow label="Camera" checked={on} onChange={(v) => set(v ? { on: true, error: null, collapsed: false } : { on: false })} />
 }
 
 function useMedia(query: string) {
@@ -223,73 +223,33 @@ function MotionBody() {
   const s = useSettings()
   return (
     <>
-      <div className="p-row">
-        <label className="p-label" htmlFor="p-auto">
-          Auto
-        </label>
-        {/* Turning Auto off ends a loop: the cursors are what repeats. */}
-        <Switch.Root
-          id="p-auto"
-          className="p-switch"
-          checked={s.auto}
-          onCheckedChange={(v) => s.set(v ? { auto: true } : { auto: false, loop: false })}
-        >
-          <Switch.Thumb className="p-switch-thumb" />
-        </Switch.Root>
-      </div>
-      {s.auto && (
-        <SliderRow label="Cursors" unit="" min={1} max={6} step={1} value={s.cursors} onChange={(v) => s.set({ cursors: v })} />
-      )}
-      <div className="p-row">
-        <label className="p-label" htmlFor="p-loop">
-          Loop
-        </label>
-        {/* Turning Loop on turns Auto on. */}
-        <Switch.Root
-          id="p-loop"
-          className="p-switch"
-          checked={s.loop}
-          onCheckedChange={(v) => s.set(v ? { loop: true, auto: true } : { loop: false })}
-        >
-          <Switch.Thumb className="p-switch-thumb" />
-        </Switch.Root>
-      </div>
+      {/* Turning Auto off ends a loop: the cursors are what repeats. */}
+      <ToggleRow label="Auto" checked={s.auto} onChange={(v) => s.set(v ? { auto: true } : { auto: false, loop: false })} />
+      {s.auto && <SliderRow label="Cursors" unit="" min={1} max={6} step={1} value={s.cursors} onChange={(v) => s.set({ cursors: v })} />}
+      {/* Turning Loop on turns Auto on. */}
+      <ToggleRow label="Loop" checked={s.loop} onChange={(v) => s.set(v ? { loop: true, auto: true } : { loop: false })} />
       {s.loop && (
-        <>
-          <Segmented
-            label="Loop length"
-            value={String(s.loopSeconds)}
-            options={LOOP_LENGTHS.map((n) => ({ value: String(n), label: `${n} s` }))}
-            onChange={(v) => s.set({ loopSeconds: Number(v) })}
-          />
-          <p className="p-note loop-note">The cursors repeat every {s.loopSeconds} s. Video exports one seamless loop that starts mid-motion.</p>
-        </>
+        <ChoiceRow
+          label="Length"
+          value={String(s.loopSeconds)}
+          options={LOOP_LENGTHS.map((n) => ({ value: String(n), label: `${n}s` }))}
+          onChange={(v) => s.set({ loopSeconds: Number(v) })}
+        />
       )}
-      <SliderRow label="Brush size" unit="" min={5} max={100} step={1} value={s.brush} onChange={(v) => s.set({ brush: v })} />
-      <div className="p-row">
-        <span className="p-label">Seed</span>
-        <div className="p-inline">
-          <NumberField.Root
-            className="p-num"
-            value={s.seed}
-            min={0}
-            max={999}
-            onValueChange={(v) => v != null && s.set({ seed: v })}
-          >
-            <NumberField.Group className="p-num-group">
-              <NumberField.Decrement className="p-num-btn" aria-label="Previous seed">
-                −
-              </NumberField.Decrement>
-              <NumberField.Input className="p-num-input" aria-label="Seed" />
-              <NumberField.Increment className="p-num-btn" aria-label="Next seed">
-                +
-              </NumberField.Increment>
-            </NumberField.Group>
-          </NumberField.Root>
-          <button type="button" className="p-btn" onClick={() => s.set({ seed: randomSeed() })}>
-            Shuffle
-          </button>
-        </div>
+      <SliderRow label="Brush" unit="px" min={5} max={100} step={1} value={s.brush} onChange={(v) => s.set({ brush: v })} />
+      <div className="p-box p-box-tight">
+        <span className="p-box-label">Seed</span>
+        <NumberField.Root className="p-num p-num-inline" value={s.seed} min={0} max={999} onValueChange={(v) => v != null && s.set({ seed: v })}>
+          <NumberField.Group className="p-num-group">
+            <NumberField.Decrement className="p-num-btn" aria-label="Previous seed">
+              −
+            </NumberField.Decrement>
+            <NumberField.Input className="p-num-input" aria-label="Seed" />
+            <NumberField.Increment className="p-num-btn" aria-label="Next seed">
+              +
+            </NumberField.Increment>
+          </NumberField.Group>
+        </NumberField.Root>
       </div>
     </>
   )
@@ -300,7 +260,7 @@ function TilesBody() {
   return (
     <>
       <SliderRow label="Size" unit="px" min={8} max={40} step={1} value={s.tileSize} onChange={(v) => s.set({ tileSize: v })} />
-      <SliderRow label="Spacing" unit="px" min={0} max={6} step={0.5} value={s.gap} onChange={(v) => s.set({ gap: v })} />
+      <SliderRow label="Gap" unit="px" min={0} max={6} step={0.5} value={s.gap} onChange={(v) => s.set({ gap: v })} />
     </>
   )
 }
@@ -383,6 +343,7 @@ function ExportBody({ actions }: { actions: Actions }) {
     else void actions.runExport()
   }
 
+  const more = s.exportMore && video
   return (
     <>
       <div className="x-row">
@@ -408,11 +369,34 @@ function ExportBody({ actions }: { actions: Actions }) {
           ]}
           onChange={(v) => s.set({ exportFormat: v as ExportFormat })}
         />
-        <MoreOptions disabled={!video} />
       </div>
+      {more && (
+        <ChoiceRow
+          label="Frame rate"
+          value={String(s.exportFps)}
+          options={[
+            { value: '30', label: '30 fps' },
+            { value: '60', label: '60 fps' },
+          ]}
+          onChange={(v) => s.set({ exportFps: Number(v) as 30 | 60 })}
+        />
+      )}
+      {more && !looping && (
+        <ChoiceRow
+          label="Length"
+          value={String(s.clipSeconds)}
+          options={[
+            { value: '5', label: '5s' },
+            { value: '10', label: '10s' },
+            { value: '20', label: '20s' },
+            { value: '0', label: '∞' },
+          ]}
+          onChange={(v) => s.set({ clipSeconds: Number(v) })}
+        />
+      )}
       <button
         type="button"
-        className="p-btn p-wide p-primary p-rec"
+        className="p-btn p-primary p-rec"
         data-recording={recording || undefined}
         onClick={onMain}
         disabled={busy}
@@ -716,59 +700,26 @@ function Dropdown(props: {
   )
 }
 
-/** ••• : video options one level deeper — frame rate and length. */
-function MoreOptions({ disabled }: { disabled: boolean }) {
-  const s = useSettings()
+/** ••• on the Export title row: shows frame rate and length in place (video formats only). */
+function MoreToggle() {
+  const open = useSettings((s) => s.exportMore)
+  const video = useSettings((s) => s.exportFormat !== 'png')
+  const set = useSettings((s) => s.setExportMore)
   return (
-    <Popover.Root>
-      <Popover.Trigger className="dd-more" aria-label="Video options" disabled={disabled}>
-        <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
-          <circle cx="3.5" cy="8" r="1.3" fill="currentColor" />
-          <circle cx="8" cy="8" r="1.3" fill="currentColor" />
-          <circle cx="12.5" cy="8" r="1.3" fill="currentColor" />
-        </svg>
-      </Popover.Trigger>
-      <Popover.Portal>
-        <Popover.Positioner className="pop-layer" side="bottom" align="end" sideOffset={6} collisionPadding={8}>
-          <Popover.Popup className="pop x-more" data-ui>
-            <Popover.Title className="x-more-title">Video</Popover.Title>
-            <span className="p-label x-more-label">Frame rate</span>
-            <Segmented
-              label="Frame rate"
-              value={String(s.exportFps)}
-              options={[
-                { value: '30', label: '30 fps' },
-                { value: '60', label: '60 fps' },
-              ]}
-              onChange={(v) => s.set({ exportFps: Number(v) as 30 | 60 })}
-            />
-            {s.loop && s.auto ? (
-              <p className="p-note">Loop is on: exports one {s.loopSeconds} s loop. Set its length in Motion.</p>
-            ) : (
-              <>
-            <span className="p-label x-more-label">Length</span>
-            <Segmented
-              label="Length"
-              value={String(s.clipSeconds)}
-              options={[
-                { value: '5', label: '5 s' },
-                { value: '10', label: '10 s' },
-                { value: '20', label: '20 s' },
-                { value: '0', label: '∞' },
-              ]}
-              onChange={(v) => s.set({ clipSeconds: Number(v) })}
-            />
-            <p className="p-note">
-              {s.clipSeconds
-                ? `Record counts down ${s.clipSeconds} s, then exports.`
-                : 'Record runs until you press Stop, then exports.'}
-            </p>
-              </>
-            )}
-          </Popover.Popup>
-        </Popover.Positioner>
-      </Popover.Portal>
-    </Popover.Root>
+    <button
+      type="button"
+      className="p-icon p-more"
+      aria-label="Frame rate and length"
+      aria-expanded={open && video}
+      disabled={!video}
+      onClick={() => set(!open)}
+    >
+      <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
+        <circle cx="3.5" cy="8" r="1.3" fill="currentColor" />
+        <circle cx="8" cy="8" r="1.3" fill="currentColor" />
+        <circle cx="12.5" cy="8" r="1.3" fill="currentColor" />
+      </svg>
+    </button>
   )
 }
 
@@ -849,6 +800,13 @@ function HandIcon() {
     </Svg>
   )
 }
+function ChevronUpIcon() {
+  return (
+    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M6 15l6-6 6 6" />
+    </svg>
+  )
+}
 function ChevronLeftIcon() {
   return (
     <Svg>
@@ -903,31 +861,49 @@ function SliderRow(props: {
   value: number
   onChange: (v: number) => void
 }) {
+  const k = Math.min(1, Math.max(0, (props.value - props.min) / (props.max - props.min)))
   return (
-    <div className="p-slider-row">
-      <div className="p-row p-row-tight">
-        <span className="p-label">{props.label}</span>
-        <span className="p-value">
-          {props.value}
-          <span className="p-unit">{props.unit}</span>
-        </span>
-      </div>
-      <Slider.Root
-        className="p-slider"
-        value={props.value}
+    <label className="p-box p-bar">
+      <span className="p-bar-fill" style={{ transform: `scaleX(${k})` }} aria-hidden="true" />
+      <span className="p-box-label">{props.label}</span>
+      <span className="p-box-value">
+        {props.value}
+        {props.unit && <span className="p-unit">{props.unit}</span>}
+      </span>
+      <input
+        type="range"
         min={props.min}
         max={props.max}
         step={props.step}
-        onValueChange={(v) => props.onChange(v as number)}
+        value={props.value}
+        onChange={(e) => props.onChange(Number(e.target.value))}
         aria-label={props.label}
-      >
-        <Slider.Control className="p-slider-control" data-base-ui-swipe-ignore="">
-          <Slider.Track className="p-slider-track">
-            <Slider.Indicator className="p-slider-fill" />
-            <Slider.Thumb className="p-slider-thumb" />
-          </Slider.Track>
-        </Slider.Control>
-      </Slider.Root>
+      />
+    </label>
+  )
+}
+
+/** A row with an Off | On switch on its right. */
+function ToggleRow(props: { label: string; checked: boolean; onChange: (v: boolean) => void }) {
+  return (
+    <ChoiceRow
+      label={props.label}
+      value={props.checked ? 'on' : 'off'}
+      options={[
+        { value: 'off', label: 'Off' },
+        { value: 'on', label: 'On' },
+      ]}
+      onChange={(v) => props.onChange(v === 'on')}
+    />
+  )
+}
+
+/** A row with a small segmented choice on its right. */
+function ChoiceRow(props: { label: string; value: string; options: { value: string; label: string }[]; onChange: (v: string) => void }) {
+  return (
+    <div className="p-box p-box-tight">
+      <span className="p-box-label">{props.label}</span>
+      <Segmented className="p-seg-inline" label={props.label} value={props.value} options={props.options} onChange={props.onChange} />
     </div>
   )
 }
@@ -955,6 +931,7 @@ function PresetMenu() {
  * instead of jumping. Base UI's ToggleGroup keeps the keyboard and screen-reader behaviour.
  */
 function Segmented(props: {
+  className?: string
   label: string
   value: string
   options: { value: string; label: string }[]
@@ -966,7 +943,7 @@ function Segmented(props: {
   )
   return (
     <ToggleGroup
-      className="p-seg"
+      className={`p-seg ${props.className ?? ''}`}
       value={[props.value]}
       onValueChange={(v) => v[0] && props.onChange(v[0])}
       aria-label={props.label}

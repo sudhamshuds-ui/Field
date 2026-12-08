@@ -59,7 +59,7 @@
   width: var(--panel-w);
   overflow: auto;
   overscroll-behavior: contain;
-  padding: 0 16px 10px;
+  padding: 0 16px 16px;
   background: var(--panel-bg);
   border-left: 1px solid var(--line);
   touch-action: pan-y;
@@ -113,9 +113,9 @@
   z-index: 1;
   display: flex;
   align-items: center;
-  height: 44px;
+  height: 48px;
   margin: 0 -16px;
-  padding: 0 16px;
+  padding: 0 24px;
   background: var(--panel-bg);
   border-bottom: 1px solid var(--line);
 }
@@ -126,16 +126,240 @@
   letter-spacing: -0.01em;
 }
 
+/* Sections on an 8 px grid: a 40 px title row, then rows 32 px tall, 8 apart, and 16 px
+   under the last. Text sits 8 px inside a row, in line with the title above it; controls
+   inside a row sit 4 px in, so their 4 px corners nest in the row's 8 px ones. */
 .p-section {
-  padding: 12px 0 14px;
+  padding: 0 0 16px;
   border-bottom: 1px solid var(--line);
 }
 
 .p-section h2 {
-  margin: 0 0 8px;
+  margin: 0;
   font-size: 11px;
   font-weight: 600;
   color: var(--ink-2);
+}
+
+.p-sec-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 40px;
+  padding: 0 4px 0 8px;
+}
+
+.p-sec-head h2 {
+  flex: 1;
+  min-width: 0;
+}
+
+.p-sec-title {
+  display: block;
+  width: 100%;
+  height: 40px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.p-sec-title:focus-visible {
+  outline: none;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.p-icon {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--ink-2);
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+  transition:
+    transform 160ms var(--ease-out),
+    background-color 150ms ease,
+    color 150ms ease;
+}
+
+.p-icon:active {
+  transform: scale(0.94);
+}
+
+.p-icon:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.p-icon:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.p-fold svg {
+  transition: transform 200ms var(--ease-out);
+}
+
+.p-section[data-folded] .p-fold svg {
+  transform: rotate(180deg);
+}
+
+.p-section[data-folded] {
+  padding-bottom: 0;
+}
+
+.p-more[aria-expanded='true'] {
+  background: var(--fill-2);
+  color: var(--ink);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .p-icon:hover:not(:disabled) {
+    color: var(--ink);
+  }
+}
+
+.p-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.p-stack > .p-note,
+.p-stack > .p-wide,
+.p-stack > .p-primary {
+  margin: 0;
+}
+
+/* A row: label left, its value or control right. */
+.p-box {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 32px;
+  padding: 0 8px;
+  border-radius: 8px;
+  background: var(--fill);
+  overflow: hidden;
+}
+
+.p-box-tight {
+  padding-right: 4px;
+}
+
+.p-box-label {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.p-box-value {
+  position: relative;
+  font: 500 12px 'IBM Plex Mono', ui-monospace, monospace;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink);
+}
+
+/* The row is the slider: a soft fill shows the amount; drag anywhere on it (a native
+   range input covers the row, invisible, so pointer, touch and keys all work). */
+.p-bar {
+  cursor: ew-resize;
+}
+
+.p-bar-fill {
+  position: absolute;
+  inset: 0;
+  background: rgba(255, 255, 255, 0.08);
+  transform-origin: left center;
+  pointer-events: none;
+}
+
+.p-bar input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  cursor: ew-resize;
+  -webkit-appearance: none;
+  appearance: none;
+  background: transparent;
+  touch-action: pan-y;
+}
+
+.p-bar input::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  width: 1px;
+  height: 32px;
+}
+
+.p-bar input::-moz-range-thumb {
+  width: 1px;
+  height: 32px;
+  border: 0;
+}
+
+.p-bar:has(input:focus-visible) {
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.22);
+}
+
+/* A small segmented control inside a row (Off | On, lengths, frame rate). */
+.p-seg.p-seg-inline {
+  display: inline-grid;
+  grid-template-columns: repeat(var(--n, 2), 1fr);
+  gap: 0;
+  padding: 0;
+  border-radius: 4px;
+  background: transparent;
+}
+
+.p-seg-inline .p-seg-thumb {
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: calc(100% / var(--n, 2));
+  border-radius: 4px;
+  transform: translateX(calc(var(--i, 0) * 100%));
+}
+
+.p-seg-inline .p-seg-item {
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 4px;
+  font-size: 12px;
+}
+
+/* Seed: − value + inside its row, typing still works. */
+.p-num-inline .p-num-group {
+  height: 24px;
+  border-radius: 4px;
+  background: transparent;
+}
+
+.p-num-inline .p-num-btn {
+  width: 24px;
+  height: 24px;
+}
+
+.p-num-inline .p-num-input {
+  width: 32px;
+  height: 24px;
+  font: 500 12px 'IBM Plex Mono', ui-monospace, monospace;
 }
 
 .p-row {
@@ -853,6 +1077,43 @@
   min-height: 48px;
 }
 
+/* Phones: rows and their controls large enough to touch. */
+.mm-body .p-box {
+  height: 48px;
+  border-radius: 10px;
+}
+
+.mm-body .p-box-tight {
+  padding-right: 6px;
+}
+
+.mm-body .p-seg-inline .p-seg-item {
+  height: 36px;
+  padding: 0 12px;
+  font-size: 13px;
+}
+
+.mm-body .p-num-inline .p-num-group,
+.mm-body .p-num-inline .p-num-btn,
+.mm-body .p-num-inline .p-num-input {
+  height: 36px;
+}
+
+.mm-body .p-num-inline .p-num-btn {
+  width: 40px;
+}
+
+.mm-body .dd-trigger,
+.mm-body .p-rec {
+  height: 48px;
+  border-radius: 10px;
+}
+
+.mm-extra .p-icon {
+  width: 36px;
+  height: 36px;
+}
+
 .mm-body .p-btn {
   height: 44px;
   padding: 0 16px;
@@ -1211,6 +1472,8 @@
 }
 
 .p-rec {
+  height: 32px;
+  border-radius: 8px;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -1393,8 +1656,8 @@
 
 .x-row {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr) 28px;
-  gap: 6px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
 }
 
 .dd-trigger {
@@ -1403,10 +1666,10 @@
   justify-content: space-between;
   gap: 6px;
   min-width: 0;
-  height: 28px;
-  padding: 0 6px 0 9px;
+  height: 32px;
+  padding: 0 8px;
   border: 0;
-  border-radius: 7px;
+  border-radius: 8px;
   background: var(--fill);
   color: var(--ink);
   font: inherit;
@@ -1538,8 +1801,8 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  min-height: 28px;
-  margin-top: 8px;
+  min-height: 32px;
+  padding: 0 0 0 8px;
   color: var(--ink-2);
 }
 
@@ -1565,7 +1828,6 @@
 
 /* Phone menu: the same row, larger to touch. */
 .mm-body .x-row {
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr) 44px;
   gap: 8px;
 }
 
