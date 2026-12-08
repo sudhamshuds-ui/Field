@@ -7,7 +7,6 @@ import { Toggle } from '@base-ui/react/toggle'
 import { Popover } from '@base-ui/react/popover'
 import { Menu } from '@base-ui/react/menu'
 import { Select } from '@base-ui/react/select'
-import { Checkbox } from '@base-ui/react/checkbox'
 import {
   ASPECTS,
   MAX_COLORS,
@@ -264,10 +263,9 @@ function CanvasBody() {
 
 /**
  * Export, Figma style: the two choices that matter most (Size, Format) as dropdowns in one
- * row, the rarer ones (frame rate, length) one level deeper behind •••. Then one Export
- * button. For motion (MP4 or frames), "Record first" decides what it exports: ticked, it
- * records a take (counting down) and exports that; unticked, it renders the next seconds
- * straight away. Apple: show the common path first, the rest one level deeper.
+ * row, the rarer ones (frame rate, length) one level deeper behind •••. Then one action:
+ * Export PNG for a still; Record for motion (MP4 or frames), which counts down (or runs
+ * until Stop) and exports the take when it ends. Apple: common path first, rest deeper.
  */
 function ExportBody({ actions }: { actions: Actions }) {
   const s = useSettings()
@@ -293,20 +291,18 @@ function ExportBody({ actions }: { actions: Actions }) {
     const d = actions.dimensions(size)
     return d ? `${d.width} × ${d.height}` : ''
   }
-  const length = s.clipSeconds || 10
+  // A still exports what is on screen; motion records, then exports the take.
   const mainLabel = recording
-    ? `Stop and export ${limit ? clock(Math.ceil(Math.max(0, limit - elapsed))) : clock(elapsed)}`
+    ? `Stop ${limit ? clock(Math.ceil(Math.max(0, limit - elapsed))) : clock(elapsed)}`
     : !video
       ? 'Export PNG'
-      : s.recordFirst
-        ? s.clipSeconds
-          ? `Record ${s.clipSeconds} s and export`
-          : 'Record and export'
-        : `Export ${length} s`
+      : s.clipSeconds
+        ? `Record ${s.clipSeconds} s`
+        : 'Record'
   const onMain = () => {
     if (recording) actions.stopRecording()
-    else if (video && s.recordFirst) actions.startRecording()
-    else void actions.runExport(video ? 'clip' : undefined)
+    else if (video) actions.startRecording()
+    else void actions.runExport()
   }
 
   return (
@@ -336,23 +332,6 @@ function ExportBody({ actions }: { actions: Actions }) {
         />
         <MoreOptions disabled={!video} />
       </div>
-      {video && (
-        <label className="x-check">
-          <Checkbox.Root
-            className="x-box"
-            checked={s.recordFirst}
-            onCheckedChange={(v) => s.set({ recordFirst: v })}
-            disabled={recording || busy}
-          >
-            <Checkbox.Indicator className="x-tick">
-              <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true">
-                <path d="M2.5 6.2l2.3 2.3L9.5 3.8" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
-              </svg>
-            </Checkbox.Indicator>
-          </Checkbox.Root>
-          Record first
-        </label>
-      )}
       <button
         type="button"
         className="p-btn p-wide p-primary p-rec"
@@ -360,9 +339,7 @@ function ExportBody({ actions }: { actions: Actions }) {
         onClick={onMain}
         disabled={busy}
       >
-        {(recording || (video && s.recordFirst)) && (
-          <span className={recording ? 'rec-dot' : 'rec-dot rec-dot-idle'} aria-hidden="true" />
-        )}
+        {video && <span className={recording ? 'rec-dot' : 'rec-dot rec-dot-idle'} aria-hidden="true" />}
         {mainLabel}
       </button>
       {video && takeSeconds != null && !recording && (
@@ -370,7 +347,7 @@ function ExportBody({ actions }: { actions: Actions }) {
           <span>
             Last take <span className="p-value">{clock(takeSeconds)}</span>
           </span>
-          <button type="button" className="p-ghost" onClick={() => void actions.runExport('take')} disabled={busy}>
+          <button type="button" className="p-ghost" onClick={() => void actions.runExport()} disabled={busy}>
             Export again
           </button>
         </div>
@@ -463,8 +440,8 @@ function MoreOptions({ disabled }: { disabled: boolean }) {
             />
             <p className="p-note">
               {s.clipSeconds
-                ? `With Record first, recording counts down ${s.clipSeconds} s, then exports. Without, Export renders the next ${s.clipSeconds} s.`
-                : 'With Record first, recording runs until you press Stop, then exports. Without, Export renders the next 10 s.'}
+                ? `Record counts down ${s.clipSeconds} s, then exports.`
+                : 'Record runs until you press Stop, then exports.'}
             </p>
           </Popover.Popup>
         </Popover.Positioner>
