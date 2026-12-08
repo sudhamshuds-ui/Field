@@ -52,6 +52,7 @@ export default function App() {
       p.customColors = s.colors
       p.content = s.characters === 'custom' ? 'tokens' : 'numbers'
       p.tokens = s.tokens
+      p.effects = s.effects
     }
     apply(useSettings.getState())
     return useSettings.subscribe(apply)

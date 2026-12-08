@@ -2,6 +2,7 @@ import { create } from 'zustand'
 import { createDefaultParams, PALETTES, PALETTE_IDS, type PaletteId } from './params.ts'
 import { colorToHex, colorToRgb } from './lib/color.ts'
 import type { ExportFormat, ExportSize } from './lib/exporters.ts'
+import type { EffectLayer } from './effects.ts'
 
 export type Aspect = 'free' | '16:9' | '9:16' | '1:1' | '4:5'
 export const ASPECTS: Aspect[] = ['free', '16:9', '9:16', '1:1', '4:5']
@@ -33,6 +34,8 @@ export type Settings = {
   /** Custom tile text: each entry is one or two characters. */
   tokens: string[]
   aspect: Aspect
+  /** Effects over the picture, in stack order. Empty by default. */
+  effects: EffectLayer[]
   exportFormat: ExportFormat
   exportSize: ExportSize
   exportFps: 30 | 60
@@ -86,6 +89,7 @@ function defaults(): Settings {
     characters: 'numbers',
     tokens: p.tokens,
     aspect: 'free',
+    effects: [],
     exportFormat: 'mp4',
     exportSize: '1080',
     exportFps: 60,

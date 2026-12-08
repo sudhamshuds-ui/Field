@@ -1,4 +1,5 @@
 import { clamp } from './lib/color.ts'
+import { normalizeEffects, type EffectLayer } from './effects.ts'
 
 export type Pattern = 'simplex' | 'worley' | 'ridged'
 export type ContentMode = 'numbers' | 'letters' | 'symbols' | 'none' | 'tokens'
@@ -31,6 +32,8 @@ export type Params = {
   mediaName: string
   exportPreset: ExportPreset
   recordSeconds: number
+  /** Effects over the picture, in stack order (empty: none). */
+  effects: EffectLayer[]
 }
 
 export const PALETTE_IDS: PaletteId[] = ['reference', 'iris', 'aurora', 'prism', 'lagoon', 'heat', 'ember']
@@ -164,6 +167,7 @@ export function createDefaultParams(): Params {
     mediaName: 'none',
     exportPreset: 'viewport',
     recordSeconds: 6,
+    effects: [],
   }
 }
 
@@ -198,6 +202,7 @@ export function normalize(partial: Partial<Params> | null | undefined): Params {
     mediaName: typeof partial.mediaName === 'string' ? partial.mediaName.slice(0, 120) : base.mediaName,
     exportPreset: oneOf(partial.exportPreset, EXPORTS, base.exportPreset),
     recordSeconds: clamp(numberish(partial.recordSeconds, base.recordSeconds), 1, 30),
+    effects: normalizeEffects(partial.effects),
   }
 }
 

@@ -1,5 +1,7 @@
 import {
+  AdditiveBlending,
   ClampToEdgeWrapping,
+  HalfFloatType,
   DataTexture,
   GLSL3,
   FloatType,
@@ -26,9 +28,24 @@ import {
 } from 'three'
 import { colorToRgb } from '../lib/color.ts'
 import { PALETTES, copyParams, type Params } from '../params.ts'
+import { activeEffect } from '../effects.ts'
 import { srgbToOklab } from '../lib/color.ts'
 import { GlyphAtlas, SLOT_COUNT, SYMBOL_BASE, SYMBOL_COUNT } from './glyphAtlas.ts'
-import { CELL_FRAG, COPY_FRAG, COVERAGE_FRAG, DISPLAY_FRAG, PRESENCE_FRAG, SIM_FRAG, VERT, WARP_FRAG } from './shaders.ts'
+import {
+  BLOOM_DOWN_FRAG,
+  BLOOM_PREFILTER_FRAG,
+  BLOOM_UP_FRAG,
+  CELL_FRAG,
+  COPY_FRAG,
+  COVERAGE_FRAG,
+  DISPLAY_FRAG,
+  FX_COMPOSE_FRAG,
+  FX_FINISH_FRAG,
+  PRESENCE_FRAG,
+  SIM_FRAG,
+  VERT,
+  WARP_FRAG,
+} from './shaders.ts'
 
 export type Engine = {
   canvas: HTMLCanvasElement
@@ -355,6 +372,9 @@ export function createEngine(canvas: HTMLCanvasElement, params: Params): Engine 
     uCellCount: { value: [2, 2] as [number, number] },
     /** A tile whose quarters are all at least this big draws whole; below, it splits. */
     uSplitAt: { value: 0.62 },
+    /** Scramble effect: chance a tile on a crest shows a random value, and changes a second. */
+    uScramble: { value: 0 },
+    uScrambleRate: { value: 12 },
   }
   const viewMat = new ShaderMaterial({
     glslVersion: GLSL3,
@@ -430,6 +450,219 @@ export function createEngine(canvas: HTMLCanvasElement, params: Params): Engine 
   })
   const copyScene = new Scene()
   copyScene.add(new Mesh(geometry, copyMat))
+
+  // ---- Effects -------------------------------------------------------------------
+  // With no effect showing, the display pass draws straight to the screen as it always
+  // has. With any, it draws into fxScene, and two passes (compose, then finish) take it
+  // to the screen. Bloom adds a small pyramid of half-size buffers.
+  const fxType: TextureDataType = simType === FloatType ? HalfFloatType : UnsignedByteType
+  const fxMaterial = (fragmentShader: string, uniforms: Record<string, { value: unknown }>, additive = false) =>
+    new ShaderMaterial({
+      glslVersion: GLSL3,
+      vertexShader: VERT,
+      fragmentShader,
+      uniforms,
+      depthTest: false,
+      depthWrite: false,
+      toneMapped: false,
+      ...(additive ? { blending: AdditiveBlending } : {}),
+    })
+  const fxScene = new Scene()
+  const fxQuad = new Mesh(geometry, viewMat)
+  fxScene.add(fxQuad)
+
+  const composeUniforms = {
+    uScene: { value: null as TextureType | null },
+    uFluid: { value: null as TextureType | null },
+    uBloom: { value: dummyMedia as TextureType },
+    uPrev: { value: dummyMedia as TextureType },
+    uFrame: { value: frameVec },
+    uResolution: { value: new Vector2(1, 1) },
+    uPx: { value: 1 },
+    uRefract: { value: 0 },
+    uAberrRipple: { value: 0 },
+    uAberrLens: { value: 0 },
+    uBloomAmount: { value: 0 },
+    uTrail: { value: 0 },
+  }
+  const composeMat = fxMaterial(FX_COMPOSE_FRAG, composeUniforms)
+  const finishUniforms = {
+    uSrc: { value: null as TextureType | null },
+    uFrame: { value: frameVec },
+    uResolution: { value: new Vector2(1, 1) },
+    uPx: { value: 1 },
+    uTime: { value: 0 },
+    uScan: { value: 0 },
+    uScanPitch: { value: 3 },
+    uVignette: { value: 0 },
+    uVignetteSize: { value: 0.5 },
+    uGrain: { value: 0 },
+    uGrainSize: { value: 1 },
+  }
+  const finishMat = fxMaterial(FX_FINISH_FRAG, finishUniforms)
+  const prefilterUniforms = {
+    uSrc: { value: null as TextureType | null },
+    uTexel: { value: new Vector2(1, 1) },
+    uFrame: { value: frameVec },
+    uThreshold: { value: 0.6 },
+  }
+  const prefilterMat = fxMaterial(BLOOM_PREFILTER_FRAG, prefilterUniforms)
+  const downUniforms = { uSrc: { value: null as TextureType | null }, uTexel: { value: new Vector2(1, 1) } }
+  const downMat = fxMaterial(BLOOM_DOWN_FRAG, downUniforms)
+  const upUniforms = {
+    uSrc: { value: null as TextureType | null },
+    uTexel: { value: new Vector2(1, 1) },
+    uWeight: { value: 1 },
+  }
+  const upMat = fxMaterial(BLOOM_UP_FRAG, upUniforms, true)
+
+  let fxW = 0
+  let fxH = 0
+  let fxSceneRt: WebGLRenderTarget | null = null
+  let trailA: WebGLRenderTarget | null = null
+  let trailB: WebGLRenderTarget | null = null
+  let bloomMips: WebGLRenderTarget[] = []
+  /** False until the effects have drawn a frame since they were last off: trails start clean. */
+  let fxPrimed = false
+
+  function disposeFx() {
+    for (const rt of [fxSceneRt, trailA, trailB, ...bloomMips]) rt?.dispose()
+    fxSceneRt = trailA = trailB = null
+    bloomMips = []
+    fxW = fxH = 0
+  }
+
+  function ensureFx(w: number, h: number) {
+    if (w === fxW && h === fxH && fxSceneRt) return
+    disposeFx()
+    fxW = w
+    fxH = h
+    fxSceneRt = makeTarget(w, h, fxType)
+    trailA = makeTarget(w, h, fxType)
+    trailB = makeTarget(w, h, fxType)
+    clearTarget(trailA)
+    clearTarget(trailB)
+    fxPrimed = false
+    let bw = Math.max(1, Math.ceil(w / 2))
+    let bh = Math.max(1, Math.ceil(h / 2))
+    for (let i = 0; i < 6 && Math.min(bw, bh) >= 4; i++) {
+      bloomMips.push(makeTarget(bw, bh, fxType))
+      bw = Math.max(1, Math.ceil(bw / 2))
+      bh = Math.max(1, Math.ceil(bh / 2))
+    }
+  }
+
+  function fxPass(mat: ShaderMaterial, target: WebGLRenderTarget | null) {
+    fxQuad.material = mat
+    renderer.setRenderTarget(target)
+    renderer.render(fxScene, camera)
+  }
+
+  /** The effects' settings this frame, or null when none is showing. */
+  function fxSettings() {
+    const list = params.effects
+    if (!list || !list.some((l) => l.on)) return null
+    return {
+      aberration: activeEffect(list, 'aberration'),
+      refraction: activeEffect(list, 'refraction'),
+      bloom: activeEffect(list, 'bloom'),
+      grain: activeEffect(list, 'grain'),
+      trails: activeEffect(list, 'trails'),
+      scanlines: activeEffect(list, 'scanlines'),
+      vignette: activeEffect(list, 'vignette'),
+    }
+  }
+
+  /** Scramble lives in the display pass itself: it picks what the tiles show. */
+  function updateScramble() {
+    const sc = activeEffect(params.effects ?? [], 'scramble')
+    // Reduced motion: no flicker.
+    viewUniforms.uScramble.value = sc && !reduceMotion ? sc.amount / 100 : 0
+    viewUniforms.uScrambleRate.value = sc ? 4 + (sc.speed / 100) * 26 : 12
+  }
+
+  /** Draw the frame: straight to the screen, or through the effects when any is on. */
+  function present(dt: number) {
+    const fx = fxSettings()
+    // Screen-only effects need a frame to post-process; the scramble is already drawn.
+    const post = fx && (fx.aberration || fx.refraction || fx.bloom || fx.grain || fx.trails || fx.scanlines || fx.vignette)
+    if (!fx || !post) {
+      fxPrimed = false
+      renderer.setRenderTarget(null)
+      renderer.render(viewScene, camera)
+      return
+    }
+    const w = canvas.width
+    const h = canvas.height
+    ensureFx(w, h)
+    const sceneRt = fxSceneRt as WebGLRenderTarget
+    renderer.setRenderTarget(sceneRt)
+    renderer.render(viewScene, camera)
+    const px = cssPx()
+
+    let bloomAmount = 0
+    if (fx.bloom && bloomMips.length > 0) {
+      const b = fx.bloom
+      prefilterUniforms.uSrc.value = sceneRt.texture
+      prefilterUniforms.uTexel.value.set(1 / w, 1 / h)
+      prefilterUniforms.uThreshold.value = 0.15 + (b.threshold / 100) * 0.8
+      fxPass(prefilterMat, bloomMips[0])
+      for (let i = 1; i < bloomMips.length; i++) {
+        const src = bloomMips[i - 1]
+        downUniforms.uSrc.value = src.texture
+        downUniforms.uTexel.value.set(1 / src.width, 1 / src.height)
+        fxPass(downMat, bloomMips[i])
+      }
+      // Back up the pyramid, each level adding its blur onto the next larger one. The
+      // radius weights the wide, low levels: small is a tight halo, large a broad haze.
+      const autoClear = renderer.autoClear
+      renderer.autoClear = false
+      for (let i = bloomMips.length - 1; i > 0; i--) {
+        const src = bloomMips[i]
+        upUniforms.uSrc.value = src.texture
+        upUniforms.uTexel.value.set(1 / src.width, 1 / src.height)
+        upUniforms.uWeight.value = 0.3 + (b.radius / 100) * 0.75
+        fxPass(upMat, bloomMips[i - 1])
+      }
+      renderer.autoClear = autoClear
+      bloomAmount = (b.amount / 100) * 1.4
+    }
+
+    const prev = trailA as WebGLRenderTarget
+    const next = trailB as WebGLRenderTarget
+    composeUniforms.uScene.value = sceneRt.texture
+    composeUniforms.uFluid.value = rtA.texture
+    composeUniforms.uBloom.value = bloomAmount > 0 ? bloomMips[0].texture : dummyMedia
+    composeUniforms.uPrev.value = prev.texture
+    composeUniforms.uResolution.value.set(w, h)
+    composeUniforms.uPx.value = px
+    const motionOk = !reduceMotion
+    composeUniforms.uRefract.value = fx.refraction && motionOk ? fx.refraction.amount / 100 : 0
+    composeUniforms.uAberrRipple.value = fx.aberration ? fx.aberration.ripple / 100 : 0
+    composeUniforms.uAberrLens.value = fx.aberration ? fx.aberration.lens / 100 : 0
+    composeUniforms.uBloomAmount.value = bloomAmount
+    // Share of the last frame kept, per second rather than per frame, so 60 Hz, 120 Hz
+    // and exports leave trails of the same length.
+    const keep60 = fx.trails ? 0.7 + (fx.trails.length / 100) * 0.26 : 0
+    composeUniforms.uTrail.value = fx.trails && fxPrimed ? Math.pow(keep60, dt * 60) : 0
+    fxPass(composeMat, next)
+    trailA = next
+    trailB = prev
+    fxPrimed = true
+
+    finishUniforms.uSrc.value = next.texture
+    finishUniforms.uResolution.value.set(w, h)
+    finishUniforms.uPx.value = px
+    // Reduced motion: the grain holds still.
+    finishUniforms.uTime.value = reduceMotion ? 0 : (frameNow - t0) / 1000
+    finishUniforms.uScan.value = fx.scanlines ? fx.scanlines.amount / 100 : 0
+    finishUniforms.uScanPitch.value = fx.scanlines ? fx.scanlines.spacing : 3
+    finishUniforms.uVignette.value = fx.vignette ? fx.vignette.amount / 100 : 0
+    finishUniforms.uVignetteSize.value = fx.vignette ? fx.vignette.size / 100 : 0.5
+    finishUniforms.uGrain.value = fx.grain ? fx.grain.amount / 100 : 0
+    finishUniforms.uGrainSize.value = fx.grain ? fx.grain.size : 1
+    fxPass(finishMat, null)
+  }
 
   const atlas = new GlyphAtlas()
   viewUniforms.uAtlas.value = atlas.charTexture
@@ -926,6 +1159,7 @@ export function createEngine(canvas: HTMLCanvasElement, params: Params): Engine 
     if (canvas.width < 2 || canvas.height < 2) return
     if (recordingTake) noteParams()
     updateUniforms(now)
+    updateScramble()
     stepFrame(now)
     settleVelocity(now, dt)
     const strokes: Stroke[] = []
@@ -943,8 +1177,7 @@ export function createEngine(canvas: HTMLCanvasElement, params: Params): Engine 
     pointer.click = 0
     pointer.travel = 0
     pointer.movedThisFrame = false
-    renderer.setRenderTarget(null)
-    renderer.render(viewScene, camera)
+    present(dt)
     frames += 1
     if (now - fpsStamp > 500) {
       fpsListener((frames * 1000) / (now - fpsStamp))
@@ -1467,6 +1700,12 @@ export function createEngine(canvas: HTMLCanvasElement, params: Params): Engine 
       coverageRt.dispose()
       coverageMat.dispose()
       copyMat.dispose()
+      disposeFx()
+      composeMat.dispose()
+      finishMat.dispose()
+      prefilterMat.dispose()
+      downMat.dispose()
+      upMat.dispose()
       warpMat.dispose()
       presMat.dispose()
       dummyMedia.dispose()

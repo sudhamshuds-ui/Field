@@ -19,6 +19,7 @@ import {
   type Aspect,
   type Characters,
 } from '../settings.ts'
+import { EFFECT_DEFS, EFFECT_PRESETS, MAX_EFFECTS, effectDef, newLayer, type EffectLayer, type EffectType } from '../effects.ts'
 import { ColorPicker } from './ColorPicker.tsx'
 import { useNarrow } from './useNarrow.ts'
 import { clock, useElapsed, useExport } from '../exportState.ts'
@@ -26,12 +27,12 @@ import type { ExportFormat, ExportSize } from '../lib/exporters.ts'
 import type { Actions } from '../App.tsx'
 import './panel.css'
 
-type SectionId = 'motion' | 'tiles' | 'colours' | 'characters' | 'canvas' | 'export'
+type SectionId = 'motion' | 'tiles' | 'colours' | 'characters' | 'canvas' | 'effects' | 'export'
 
 type SectionDef = {
   id: SectionId
   title: string
-  /** Extra control on the section's title row (Colours: Presets). */
+  /** Extra controls on the section's title row (Colours: Presets; Effects: Presets and +). */
   extra?: () => React.ReactNode
   Body: (props: { actions: Actions }) => React.ReactNode
   Icon: () => React.ReactNode
@@ -43,6 +44,7 @@ const SECTIONS: SectionDef[] = [
   { id: 'colours', title: 'Colours', extra: () => <PresetMenu />, Body: () => <Swatches />, Icon: ColoursIcon },
   { id: 'characters', title: 'Characters', Body: CharactersBody, Icon: CharactersIcon },
   { id: 'canvas', title: 'Canvas', Body: CanvasBody, Icon: CanvasIcon },
+  { id: 'effects', title: 'Effects', extra: () => <EffectsExtra />, Body: () => <EffectsBody />, Icon: EffectsIcon },
   { id: 'export', title: 'Export', Body: ExportBody, Icon: ExportIcon },
 ]
 
@@ -109,7 +111,7 @@ function SidePanel({ actions }: { actions: Actions }) {
 
 /**
  * Phones: one round button in the top-right corner. It expands into a menu of
- * the six groups (scaling out of the button, Emil's origin-aware popover), and a group's
+ * the seven groups (scaling out of the button, Emil's origin-aware popover), and a group's
  * controls slide in with a back arrow. Tapping the canvas closes it.
  */
 function PhoneMenu({ actions }: { actions: Actions }) {
@@ -357,12 +359,183 @@ function ExportBody({ actions }: { actions: Actions }) {
   )
 }
 
+/**
+ * Effects, Figma style: a stack of rows, each an eye (show or hide), the effect as a
+ * dropdown, its settings one level deeper behind a button, and − to remove it. + on the
+ * title row adds the next effect not yet in the stack; Presets loads a whole look.
+ */
+function EffectsBody() {
+  const effects = useSettings((s) => s.effects)
+  const set = useSettings((s) => s.set)
+  const update = (i: number, layer: EffectLayer) =>
+    set({ effects: useSettings.getState().effects.map((l, j) => (j === i ? layer : l)) })
+  const remove = (i: number) => set({ effects: useSettings.getState().effects.filter((_, j) => j !== i) })
+
+  if (effects.length === 0) {
+    return <p className="p-note fx-empty">None yet. Add one with +, or pick a preset.</p>
+  }
+  return (
+    <div className="fx-list">
+      {effects.map((layer, i) => (
+        <EffectRow
+          key={layer.type}
+          layer={layer}
+          taken={effects.filter((_, j) => j !== i).map((l) => l.type)}
+          onChange={(l) => update(i, l)}
+          onRemove={() => remove(i)}
+        />
+      ))}
+    </div>
+  )
+}
+
+function EffectRow(props: {
+  layer: EffectLayer
+  taken: EffectType[]
+  onChange: (layer: EffectLayer) => void
+  onRemove: () => void
+}) {
+  const { layer } = props
+  const def = effectDef(layer.type)
+  return (
+    <div className="fx-row" data-off={!layer.on || undefined}>
+      <button
+        type="button"
+        className="dd-more fx-eye"
+        aria-label={layer.on ? `Hide ${def.name}` : `Show ${def.name}`}
+        aria-pressed={layer.on}
+        onClick={() => props.onChange({ ...layer, on: !layer.on })}
+      >
+        {layer.on ? <EyeIcon /> : <EyeOffIcon />}
+      </button>
+      <Dropdown
+        label="Effect"
+        className="fx-type"
+        value={layer.type}
+        options={EFFECT_DEFS.map((d) => ({ value: d.type, label: d.name, disabled: props.taken.includes(d.type) }))}
+        onChange={(v) => props.onChange({ ...newLayer(v as EffectType), on: layer.on })}
+      />
+      <EffectSettings layer={layer} onChange={props.onChange} />
+      <button type="button" className="dd-more" aria-label={`Remove ${def.name}`} onClick={props.onRemove}>
+        <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
+          <path d="M3.5 8h9" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+        </svg>
+      </button>
+    </div>
+  )
+}
+
+/** An effect's sliders, in a popover beside the panel so the picture stays in view. */
+function EffectSettings(props: { layer: EffectLayer; onChange: (layer: EffectLayer) => void }) {
+  const narrow = useNarrow()
+  const def = effectDef(props.layer.type)
+  const setValue = (key: string, v: number) => {
+    const cur = useSettings.getState().effects.find((l) => l.type === props.layer.type) ?? props.layer
+    props.onChange({ ...cur, values: { ...cur.values, [key]: v } })
+  }
+  return (
+    <Popover.Root>
+      <Popover.Trigger className="dd-more" aria-label={`${def.name} settings`}>
+        <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
+          <path
+            d="M2.5 5h6M11.5 5h2M2.5 11h2M7.5 11h6"
+            stroke="currentColor"
+            strokeWidth="1.3"
+            strokeLinecap="round"
+          />
+          <circle cx="10" cy="5" r="1.5" fill="none" stroke="currentColor" strokeWidth="1.3" />
+          <circle cx="6" cy="11" r="1.5" fill="none" stroke="currentColor" strokeWidth="1.3" />
+        </svg>
+      </Popover.Trigger>
+      <Popover.Portal>
+        <Popover.Positioner
+          className="pop-layer"
+          side={narrow ? 'bottom' : 'left'}
+          align={narrow ? 'end' : 'start'}
+          sideOffset={narrow ? 6 : 14}
+          collisionPadding={8}
+        >
+          <Popover.Popup className="pop x-more fx-pop" data-ui>
+            <div className="cp-head">
+              <Popover.Title className="x-more-title">{def.title ?? def.name}</Popover.Title>
+              <Popover.Close className="cp-close" aria-label="Close">
+                <svg width="12" height="12" viewBox="0 0 14 14" aria-hidden="true">
+                  <path d="M3 3l8 8M11 3l-8 8" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+                </svg>
+              </Popover.Close>
+            </div>
+            <p className="p-note fx-note">{def.note}</p>
+            {def.controls.map((c) => (
+              <SliderRow
+                key={c.key}
+                label={c.label}
+                unit={c.unit}
+                min={c.min}
+                max={c.max}
+                step={c.step}
+                value={props.layer.values[c.key] ?? c.value}
+                onChange={(v) => setValue(c.key, v)}
+              />
+            ))}
+            <button
+              type="button"
+              className="p-ghost fx-reset"
+              onClick={() => props.onChange({ ...newLayer(props.layer.type), on: props.layer.on })}
+            >
+              Reset
+            </button>
+          </Popover.Popup>
+        </Popover.Positioner>
+      </Popover.Portal>
+    </Popover.Root>
+  )
+}
+
+/** The Effects title row: Presets (whole looks) and + (the next effect not in the stack). */
+function EffectsExtra() {
+  const effects = useSettings((s) => s.effects)
+  const set = useSettings((s) => s.set)
+  const free = EFFECT_DEFS.find((d) => !effects.some((l) => l.type === d.type))
+  return (
+    <div className="p-inline">
+      <Menu.Root>
+        <Menu.Trigger className="p-ghost p-menu-trigger">Presets</Menu.Trigger>
+        <Menu.Portal>
+          <Menu.Positioner className="pop-layer" side="bottom" align="end" sideOffset={6}>
+            <Menu.Popup className="pop p-menu" data-ui>
+              {EFFECT_PRESETS.map((p) => (
+                <Menu.Item key={p.id} className="p-menu-item" onClick={() => set({ effects: p.layers() })}>
+                  {p.name}
+                  <span className="fx-preset-hint">
+                    {p.layers().length ? p.layers().map((l) => effectDef(l.type).name).join(' · ') : 'No effects'}
+                  </span>
+                </Menu.Item>
+              ))}
+            </Menu.Popup>
+          </Menu.Positioner>
+        </Menu.Portal>
+      </Menu.Root>
+      <button
+        type="button"
+        className="dd-more fx-add"
+        aria-label="Add effect"
+        disabled={!free || effects.length >= MAX_EFFECTS}
+        onClick={() => free && set({ effects: [...effects, newLayer(free.type)] })}
+      >
+        <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
+          <path d="M8 3.5v9M3.5 8h9" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+        </svg>
+      </button>
+    </div>
+  )
+}
+
 /** A Figma-style dropdown: the chosen option in a compact field, a checked list on open. */
 function Dropdown(props: {
   label: string
   className?: string
   value: string
-  options: { value: string; label: string; hint?: string }[]
+  options: { value: string; label: string; hint?: string; disabled?: boolean }[]
   onChange: (value: string) => void
 }) {
   return (
@@ -383,7 +556,7 @@ function Dropdown(props: {
         <Select.Positioner className="pop-layer" sideOffset={4}>
           <Select.Popup className="pop dd-popup" data-ui>
             {props.options.map((o) => (
-              <Select.Item key={o.value} value={o.value} className="dd-item">
+              <Select.Item key={o.value} value={o.value} className="dd-item" disabled={o.disabled}>
                 <Select.ItemIndicator className="dd-check">
                   <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true">
                     <path d="M3 7.5l2.5 2.5L11 4.5" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
@@ -532,6 +705,29 @@ function ChevronRightIcon() {
     <Svg>
       <path d="M9 18l6-6-6-6" />
     </Svg>
+  )
+}
+function EffectsIcon() {
+  return (
+    <Svg>
+      <path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z" />
+      <path d="M19 15l.8 2.2L22 18l-2.2.8L19 21l-.8-2.2L16 18l2.2-.8z" />
+    </Svg>
+  )
+}
+function EyeIcon() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.3" aria-hidden="true">
+      <path d="M1.5 8s2.4-4.5 6.5-4.5S14.5 8 14.5 8 12.1 12.5 8 12.5 1.5 8 1.5 8z" strokeLinejoin="round" />
+      <circle cx="8" cy="8" r="2" />
+    </svg>
+  )
+}
+function EyeOffIcon() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" aria-hidden="true">
+      <path d="M2.5 9.5c1.3 1.6 3.2 3 5.5 3s4.2-1.4 5.5-3M4.5 11.4l-1 1.3M8 12.5v1.6M11.5 11.4l1 1.3" />
+    </svg>
   )
 }
 function ExportIcon() {

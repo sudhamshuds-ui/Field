@@ -564,6 +564,10 @@ uniform float uSlotCount;
 // (-1 for none). The tile's field value picks the entry.
 uniform vec2 uTokens[16];
 uniform float uTokenCount;
+// Scramble effect: how likely a tile on a passing crest shows a random value (0 = off),
+// and how many times a second that value changes.
+uniform float uScramble;
+uniform float uScrambleRate;
 
 float luma(vec3 c) {
   return dot(c, vec3(0.299, 0.587, 0.114));
@@ -697,6 +701,7 @@ void main() {
   vec2 halfExt = vec2(0.0);
   float drive = 0.0;
   vec3 dye = vec3(0.0);
+  vec2 hitId = vec2(0.0);
   bool hit = false;
   float best = 1e9;
   for (int j = -1; j <= 1; j++) {
@@ -749,6 +754,7 @@ void main() {
         halfExt = ext;
         drive = 1.0;
         dye = cell.gba;
+        hitId = cid;
         hit = true;
       }
     }
@@ -774,6 +780,17 @@ void main() {
   vec3 tileColor = oklabToSrgb(fieldDye);
   float micro = snoise(uv * uNoiseScale * 3.2 + uSeed + 4.2) * 0.5 + 0.5;
   float numField = clamp(fieldDye.x * 0.85 + micro * 0.15, 0.0, 1.0);
+  if (uScramble > 0.0) {
+    // As a ripple's crest passes, some tiles flicker through random values, then settle
+    // back once the water is calm. Each tile keeps its own phase, so they never flip in step.
+    float crest = smoothstep(0.012, 0.06, length(fluidGrad(uv)));
+    float phase = fract(sin(dot(hitId, vec2(12.9898, 78.233))) * 43758.5453);
+    float tick = floor(uTime * uScrambleRate + phase * 7.0);
+    float pick = fract(sin(dot(hitId + tick * 1.618, vec2(39.3468, 11.135))) * 24634.6345);
+    if (pick < crest * uScramble) {
+      numField = fract(sin(dot(hitId + tick * 3.17, vec2(93.989, 67.345))) * 15731.743);
+    }
+  }
 
   vec2 tileSize = imax - imin;
   float gh = uScaleWithTile > 0.5 ? tileSize.y * uGlyphFrac : uGlyphPx;
@@ -931,5 +948,203 @@ void main() {
     return;
   }
   fragColor = texture(uSrc, src);
+}
+`
+
+/**
+ * Effects, first pass: everything that reads the picture somewhere else (refraction,
+ * chromatic aberration), the bloom glow and the trails. Writes the trail buffer, which
+ * the finish pass then reads. Outside the frame the surround passes through untouched.
+ */
+export const FX_COMPOSE_FRAG = /* glsl */ `
+in vec2 vUv;
+out vec4 fragColor;
+
+uniform sampler2D uScene;
+uniform sampler2D uFluid;
+uniform sampler2D uBloom;
+uniform sampler2D uPrev;
+uniform vec4 uFrame;
+uniform vec2 uResolution;
+// One CSS pixel in canvas pixels, so offsets look the same at any export size.
+uniform float uPx;
+uniform float uRefract;
+uniform float uAberrRipple;
+uniform float uAberrLens;
+uniform float uBloomAmount;
+// Share of the previous frame kept this frame (0 = no trails).
+uniform float uTrail;
+
+vec2 waveGrad(vec2 uv) {
+  float d = 0.006;
+  vec2 lo = uFrame.xy + vec2(0.001);
+  vec2 hi = uFrame.zw - vec2(0.001);
+  float hx = texture(uFluid, clamp(uv + vec2(d, 0.0), lo, hi)).r - texture(uFluid, clamp(uv - vec2(d, 0.0), lo, hi)).r;
+  float hy = texture(uFluid, clamp(uv + vec2(0.0, d), lo, hi)).r - texture(uFluid, clamp(uv - vec2(0.0, d), lo, hi)).r;
+  return vec2(hx, hy);
+}
+
+vec3 scene(vec2 uv) {
+  vec2 half_ = 0.5 / uResolution;
+  return texture(uScene, clamp(uv, uFrame.xy + half_, uFrame.zw - half_)).rgb;
+}
+
+void main() {
+  vec2 uv = vUv;
+  if (any(lessThan(uv, uFrame.xy)) || any(greaterThan(uv, uFrame.zw))) {
+    fragColor = vec4(texture(uScene, uv).rgb, 1.0);
+    return;
+  }
+  vec2 px = uPx / uResolution;
+  vec2 g = (uRefract > 0.0 || uAberrRipple > 0.0) ? waveGrad(uv) : vec2(0.0);
+  // Gradient in roughly 0..0.3 on a strong ripple; soft-clip so a hard click never tears.
+  vec2 gs = g / (1.0 + length(g) * 4.0);
+
+  vec2 suv = uv - gs * uRefract * 70.0 * px;
+
+  vec2 shift = gs * uAberrRipple * 34.0 * px;
+  vec2 c = (uFrame.xy + uFrame.zw) * 0.5;
+  vec2 hs = max((uFrame.zw - uFrame.xy) * 0.5, vec2(1e-4));
+  vec2 rel = (uv - c) / hs;
+  shift += rel * dot(rel, rel) * uAberrLens * 5.0 * px;
+
+  vec3 col;
+  if (dot(shift, shift) > 1e-12) {
+    col = vec3(scene(suv + shift).r, scene(suv).g, scene(suv - shift).b);
+  } else {
+    col = scene(suv);
+  }
+
+  col += texture(uBloom, uv).rgb * uBloomAmount;
+
+  if (uTrail > 0.0) {
+    vec3 prev = texture(uPrev, uv).rgb * uTrail;
+    col = max(col, prev);
+  }
+  fragColor = vec4(col, 1.0);
+}
+`
+
+/** Effects, second pass: scanlines, vignette and grain, on top of everything else. */
+export const FX_FINISH_FRAG = /* glsl */ `
+in vec2 vUv;
+out vec4 fragColor;
+
+uniform sampler2D uSrc;
+uniform vec4 uFrame;
+uniform vec2 uResolution;
+uniform float uPx;
+uniform float uTime;
+uniform float uScan;
+uniform float uScanPitch;
+uniform float uVignette;
+uniform float uVignetteSize;
+uniform float uGrain;
+uniform float uGrainSize;
+
+float hash(vec2 p) {
+  vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+  p3 += dot(p3, p3.yzx + 33.33);
+  return fract((p3.x + p3.y) * p3.z);
+}
+
+void main() {
+  vec3 col = texture(uSrc, vUv).rgb;
+  if (any(lessThan(vUv, uFrame.xy)) || any(greaterThan(vUv, uFrame.zw))) {
+    fragColor = vec4(col, 1.0);
+    return;
+  }
+  vec2 local = gl_FragCoord.xy - uFrame.xy * uResolution;
+
+  if (uScan > 0.0) {
+    float pitch = max(uScanPitch * uPx, 1.5);
+    float line = 0.5 + 0.5 * cos(6.2831853 * local.y / pitch);
+    col *= 1.0 - uScan * 0.55 * (1.0 - line);
+  }
+
+  if (uVignette > 0.0) {
+    vec2 c = (uFrame.xy + uFrame.zw) * 0.5;
+    vec2 hs = max((uFrame.zw - uFrame.xy) * 0.5, vec2(1e-4));
+    vec2 q = (vUv - c) / hs;
+    float d = length(q * vec2(0.92, 1.0));
+    float inner = mix(0.15, 0.95, uVignetteSize);
+    col *= 1.0 - uVignette * smoothstep(inner, inner + 0.85, d);
+  }
+
+  if (uGrain > 0.0) {
+    // Seeded by the engine clock, so exports render the same grain every time.
+    vec2 cell = floor(local / max(uGrainSize * uPx, 1.0));
+    float n = hash(cell + fract(uTime * 7.31) * 917.0) - 0.5;
+    n += hash(cell * 1.37 + fract(uTime * 3.17) * 613.0) - 0.5;
+    // In a perceptual space, so grain shows evenly from the black to the pale tiles.
+    vec3 p = sqrt(max(col, 0.0));
+    p += n * uGrain * 0.11;
+    col = p * p;
+  }
+  fragColor = vec4(col, 1.0);
+}
+`
+
+/** Bloom, first step: the bright parts of the frame, at half size. */
+export const BLOOM_PREFILTER_FRAG = /* glsl */ `
+in vec2 vUv;
+out vec4 fragColor;
+uniform sampler2D uSrc;
+uniform vec2 uTexel;
+uniform vec4 uFrame;
+uniform float uThreshold;
+vec3 bright(vec2 uv) {
+  if (any(lessThan(uv, uFrame.xy)) || any(greaterThan(uv, uFrame.zw))) return vec3(0.0);
+  vec3 c = texture(uSrc, uv).rgb;
+  float l = max(c.r, max(c.g, c.b));
+  // Soft knee, so the glow fades in instead of switching on at the threshold.
+  float knee = 0.18;
+  float soft = clamp(l - uThreshold + knee, 0.0, 2.0 * knee);
+  soft = soft * soft / (4.0 * knee + 1e-5);
+  float w = max(soft, l - uThreshold) / max(l, 1e-5);
+  return c * w;
+}
+void main() {
+  vec2 o = uTexel * 0.5;
+  vec3 c = bright(vUv + vec2(-o.x, -o.y)) + bright(vUv + vec2(o.x, -o.y)) + bright(vUv + vec2(-o.x, o.y)) + bright(vUv + vec2(o.x, o.y));
+  fragColor = vec4(c * 0.25, 1.0);
+}
+`
+
+/** Bloom, down a level (dual filter): a soft 5-tap blur that halves the size. */
+export const BLOOM_DOWN_FRAG = /* glsl */ `
+in vec2 vUv;
+out vec4 fragColor;
+uniform sampler2D uSrc;
+uniform vec2 uTexel;
+void main() {
+  vec2 o = uTexel;
+  vec3 c = texture(uSrc, vUv).rgb * 4.0;
+  c += texture(uSrc, vUv + vec2(-o.x, -o.y)).rgb;
+  c += texture(uSrc, vUv + vec2(o.x, -o.y)).rgb;
+  c += texture(uSrc, vUv + vec2(-o.x, o.y)).rgb;
+  c += texture(uSrc, vUv + vec2(o.x, o.y)).rgb;
+  fragColor = vec4(c / 8.0, 1.0);
+}
+`
+
+/** Bloom, up a level: a tent blur of the smaller level, added onto the larger one. */
+export const BLOOM_UP_FRAG = /* glsl */ `
+in vec2 vUv;
+out vec4 fragColor;
+uniform sampler2D uSrc;
+uniform vec2 uTexel;
+uniform float uWeight;
+void main() {
+  vec2 o = uTexel;
+  vec3 c = texture(uSrc, vUv + vec2(-o.x * 2.0, 0.0)).rgb;
+  c += texture(uSrc, vUv + vec2(-o.x, o.y)).rgb * 2.0;
+  c += texture(uSrc, vUv + vec2(0.0, o.y * 2.0)).rgb;
+  c += texture(uSrc, vUv + vec2(o.x, o.y)).rgb * 2.0;
+  c += texture(uSrc, vUv + vec2(o.x * 2.0, 0.0)).rgb;
+  c += texture(uSrc, vUv + vec2(o.x, -o.y)).rgb * 2.0;
+  c += texture(uSrc, vUv + vec2(0.0, -o.y * 2.0)).rgb;
+  c += texture(uSrc, vUv + vec2(-o.x, -o.y)).rgb * 2.0;
+  fragColor = vec4(c / 12.0 * uWeight, 1.0);
 }
 `

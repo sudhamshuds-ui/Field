@@ -1586,3 +1586,93 @@
     font-size: 14px;
   }
 }
+
+/* ---- Effects, Figma style: eye · effect ▾ · settings · −, with Presets and + on top -- */
+
+.fx-list {
+  display: grid;
+  gap: 6px;
+}
+
+.fx-row {
+  display: grid;
+  grid-template-columns: 28px minmax(0, 1fr) 28px 28px;
+  gap: 4px;
+  align-items: center;
+}
+
+/* A hidden effect stays in the stack, dimmed, so it can come straight back. */
+.fx-row .fx-type {
+  transition: opacity 150ms ease;
+}
+
+.fx-row[data-off] .fx-type {
+  opacity: 0.45;
+}
+
+.fx-row[data-off] .fx-eye {
+  color: var(--ink-3);
+}
+
+.fx-empty {
+  margin-top: 0;
+}
+
+.fx-add:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
+.fx-pop {
+  width: 248px;
+}
+
+.fx-pop .cp-head {
+  height: auto;
+  padding: 0;
+  border-bottom: 0;
+  margin: -4px -4px 0 0;
+}
+
+.fx-pop .x-more-title {
+  margin: 0;
+}
+
+.fx-note {
+  margin: 4px 0 12px;
+  line-height: 1.4;
+}
+
+.fx-reset {
+  display: block;
+  margin: 10px 0 0 auto;
+}
+
+.fx-preset-hint {
+  margin-left: auto;
+  padding-left: 14px;
+  color: var(--ink-3);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+/* Phone menu: the same row, larger to touch. */
+.mm-body .fx-row {
+  grid-template-columns: 44px minmax(0, 1fr) 44px 44px;
+  gap: 6px;
+}
+
+.mm-body .fx-list {
+  gap: 8px;
+}
+
+.mm-extra .fx-add {
+  width: 44px;
+  height: 44px;
+}
+
+@media (pointer: coarse) {
+  .p-menu-item {
+    min-height: 44px;
+  }
+}
