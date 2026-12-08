@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { Suspense, lazy, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { createEngine, type Engine, type FrameMotion, type FrameRect, type Take } from './engine/createEngine.ts'
 import { createDefaultParams, type Params } from './params.ts'
 import { NARROW_QUERY, aspectRatio, useSettings } from './settings.ts'
@@ -33,10 +33,13 @@ export type Actions = {
  */
 const LOOP_SETTLE_MAX = 150
 
+/** The camera layer for /hands, loaded only there (it brings the hand-tracking runtime). */
+const HandsLayer = lazy(() => import('./hands/HandsLayer.tsx'))
+
 /** Room left around a fixed-ratio canvas so its edge reads against the surround. */
 const FRAME_MARGIN = 28
 
-export default function App() {
+export default function App({ hands = false }: { hands?: boolean }) {
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const engineRef = useRef<Engine | null>(null)
   const paramsRef = useRef<Params>(createDefaultParams())
@@ -229,6 +232,11 @@ export default function App() {
       <Panel actions={actions} />
       <RecordingPill onStop={actions.stopRecording} />
       <RenderOverlay onCancel={actions.cancelExport} />
+      {hands && (
+        <Suspense fallback={null}>
+          <HandsLayer engineRef={engineRef} frame={frameRect(viewport, panelOpen, aspectRatio(aspect))} />
+        </Suspense>
+      )}
     </div>
   )
 }

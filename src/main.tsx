@@ -13,4 +13,8 @@ if (typeof CSS !== 'undefined' && CSS.supports('transition-timing-function', 'li
   document.documentElement.style.setProperty('--ease-field', FIELD_EASE_CSS)
 }
 
-createRoot(document.getElementById('root')!).render(<App />)
+// /hands: the same piece, painted with your hands through the camera (desktop only).
+const hands = window.location.pathname.replace(/\/+$/, '') === '/hands'
+if (hands) document.title = 'Field · Hands'
+
+createRoot(document.getElementById('root')!).render(<App hands={hands} />)

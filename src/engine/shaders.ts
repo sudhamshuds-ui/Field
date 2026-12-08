@@ -13,10 +13,10 @@ out vec4 fragColor;
 uniform sampler2D uState;
 uniform vec2 uTexel;
 uniform vec2 uResolution;
-// Up to 8 impulses this substep (your pointer and the auto cursors): position and
+// Up to 10 impulses this substep (your pointer, hands and the auto cursors): position and
 // velocity (x, y, vx, vy) and how much height each adds.
-uniform vec4 uImp[8];
-uniform float uImpAmt[8];
+uniform vec4 uImp[10];
+uniform float uImpAmt[10];
 uniform int uImpCount;
 uniform float uRadius;
 uniform float uDt;
@@ -80,7 +80,7 @@ void main() {
 
   float room = 1.0 - smoothstep(0.55, 0.95, abs(h));
   float add = 0.0;
-  for (int i = 0; i < 8; i++) {
+  for (int i = 0; i < 10; i++) {
     if (i >= uImpCount) break;
     add += impulseAt(vUv, uImp[i].xy, uImp[i].zw) * uImpAmt[i];
   }
@@ -115,13 +115,13 @@ uniform float uRadius;
 
 uniform float uSeed;
 uniform float uTime;
-// Up to 8 strokes this frame (your pointer and the auto cursors). A: the segment swept
+// Up to 10 strokes this frame (your pointer, hands and the auto cursors). A: the segment swept
 // (u0, v0, u1, v1). B: paint, wave gain, stir, brush radius scale. Vel: drag velocity.
-uniform vec4 uSegA[8];
-uniform vec4 uSegB[8];
-uniform vec2 uSegVel[8];
-uniform vec3 uSegInk[8];
-uniform vec3 uSegCrest[8];
+uniform vec4 uSegA[10];
+uniform vec4 uSegB[10];
+uniform vec2 uSegVel[10];
+uniform vec3 uSegInk[10];
+uniform vec3 uSegCrest[10];
 uniform int uSegCount;
 uniform sampler2D uCoverage;
 uniform float uBudget;
@@ -156,7 +156,7 @@ vec4 advect(vec2 uv) {
   float hD = texture(uFluid, inFrame(uv - vec2(0.0, ty))).r;
   float hU = texture(uFluid, inFrame(uv + vec2(0.0, ty))).r;
   vec2 push = vec2(0.0);
-  for (int i = 0; i < 8; i++) {
+  for (int i = 0; i < 10; i++) {
     if (i >= uSegCount) break;
     vec2 fromPtr = uv - uSegA[i].zw;
     float pd = length(fromPtr);
@@ -246,7 +246,7 @@ void main() {
   float best = -1.0;
   vec3 ink = vec3(0.0);
   vec3 crest = vec3(0.0);
-  for (int i = 0; i < 8; i++) {
+  for (int i = 0; i < 10; i++) {
     if (i >= uSegCount) break;
     vec2 pa = (vUv - uSegA[i].xy) * aspect;
     vec2 ba = (uSegA[i].zw - uSegA[i].xy) * aspect;

@@ -78,14 +78,20 @@ export type Engine = {
   snapshotFrame: () => Promise<Blob>
   /** Share of the frame lit by tiles in the frame just drawn (0..1). */
   coverage: () => number
+  /**
+   * Drive an extra pointer from outside (hand tracking): id 1 and up, a position in the
+   * frame (0..1, y down, like the screen), and whether this sample clicks. It paints and
+   * ripples exactly like your mouse, and takes record it. Null lifts it.
+   */
+  feedExtra: (id: number, at: { u: number; v: number; click?: boolean } | null) => void
 }
 
 export type FrameRect = { left: number; top: number; width: number; height: number }
 
 /** One recorded input: pointer positions are relative to the frame (0..1, y up). */
 export type TakeEvent =
-  | { t: number; kind: 'move' | 'down'; u: number; v: number }
-  | { t: number; kind: 'up' | 'leave' }
+  | { t: number; kind: 'move' | 'down'; u: number; v: number; id?: number }
+  | { t: number; kind: 'up' | 'leave'; id?: number }
   | { t: number; kind: 'params'; params: Params }
 
 /** A recorded (or clipped) stretch of the piece, ready to render at any size. */
@@ -168,8 +174,8 @@ export function cubicBezier([x1, y1, x2, y2]: [number, number, number, number]) 
   }
 }
 
-/** Your pointer plus up to six auto cursors fit in the shaders' stroke arrays. */
-const MAX_STROKES = 8
+/** Your pointer, two hands and up to six auto cursors fit in the shaders' stroke arrays. */
+const MAX_STROKES = 10
 export const MAX_CURSORS = 6
 
 /**
@@ -226,6 +232,37 @@ function matchPhase(ease: (x: number) => number, speed: number, distance: number
   return (lo + hi) / 2
 }
 
+/** One pointer: its latest sample, how it is moving, and its own stroke state. */
+type Pointer = ReturnType<typeof makePointer>
+
+function makePointer() {
+  return {
+    x: 0,
+    y: 0,
+    inside: false,
+    primed: false,
+    speed: 0,
+    travel: 0,
+    vx: 0,
+    vy: 0,
+    buttons: 0,
+    accel: 0,
+    t: performance.now(),
+    click: 0,
+    /** performance.now() of the last event that actually moved the pointer. */
+    movedAt: 0,
+    /** True if a real move arrived since the last frame (covers slow frame rates). */
+    movedThisFrame: false,
+    /** Seconds since it last painted or clicked: a move after a pause starts with a burst. */
+    idleFor: 1,
+    /** 0..1: how much it still pushes nearby tiles. Eases out once it stops. */
+    stir: 0,
+    /** Position (0..1) at the end of the last frame, for the swept segment. */
+    prevU: 0.5,
+    prevV: 0.5,
+    hasPrev: false,
+  }
+}
 
 export function createEngine(canvas: HTMLCanvasElement, params: Params): Engine {
   const renderer = new WebGLRenderer({
@@ -711,13 +748,6 @@ export function createEngine(canvas: HTMLCanvasElement, params: Params): Engine 
   clearTarget(prB)
   clearTarget(warpA)
   clearTarget(warpB)
-  let idleFor = 1
-  /** 0..1: how much the cursor still pushes nearby tiles. Eases out once it stops. */
-  let stir = 0
-  /** Pointer position (0..1) at the end of the last frame, for the swept segment. */
-  let prevU = 0.5
-  let prevV = 0.5
-  let hasPrev = false
 
   const motionQuery =
     typeof window.matchMedia === 'function' ? window.matchMedia('(prefers-reduced-motion: reduce)') : null
@@ -727,23 +757,19 @@ export function createEngine(canvas: HTMLCanvasElement, params: Params): Engine 
   }
   motionQuery?.addEventListener('change', onMotionPref)
 
-  const pointer = {
-    x: 0,
-    y: 0,
-    inside: false,
-    primed: false,
-    speed: 0,
-    travel: 0,
-    vx: 0,
-    vy: 0,
-    buttons: 0,
-    accel: 0,
-    t: performance.now(),
-    click: 0,
-    /** performance.now() of the last event that actually moved the pointer. */
-    movedAt: 0,
-    /** True if a real move arrived since the last frame (covers slow frame rates). */
-    movedThisFrame: false,
+  /** Your mouse or finger. Hands (the /hands page) get pointers of their own. */
+  const pointer = makePointer()
+  /** Extra pointers by id (1 and up), fed from outside: hand tracking. */
+  const extra = new Map<number, Pointer>()
+  /** A pointer by id: 0 is your mouse or finger. */
+  const pointerFor = (id: number) => {
+    if (id === 0) return pointer
+    let p = extra.get(id)
+    if (!p) {
+      p = makePointer()
+      extra.set(id, p)
+    }
+    return p
   }
   let mediaTex: TextureType | null = null
   let mediaVideo: HTMLVideoElement | null = null
@@ -1085,23 +1111,23 @@ export function createEngine(canvas: HTMLCanvasElement, params: Params): Engine 
     target.set(L, aa, bb)
   }
 
-  /** Your pointer's stroke this frame, or null when it adds nothing. */
-  function userStroke(dt: number): Stroke | null {
+  /** A pointer's stroke this frame, or null when it adds nothing. */
+  function userStroke(pointer: Pointer, dt: number, inkShift = 0): Stroke | null {
     pointer.speed *= Math.pow(0.5, dt / 0.22)
     if (pointer.speed < 30 * speedScale) pointer.speed = 0
     const u = pointer.x / canvas.width
     const v = pointer.y / canvas.height
-    const u0 = hasPrev ? prevU : u
-    const v0 = hasPrev ? prevV : v
+    const u0 = pointer.hasPrev ? pointer.prevU : u
+    const v0 = pointer.hasPrev ? pointer.prevV : v
     // Moving means a real move in the last few frames, faster than ~120 CSS px/s.
     // Measured per second, not per frame, so 60 Hz and 120 Hz screens agree.
     const dpr = cssPx()
     const recent = pointer.movedThisFrame || frameNow - pointer.movedAt < 45
     const moving = pointer.inside && recent && pointer.speed / Math.max(dpr, 0.5) > 120
     const clicking = pointer.click > 0
-    const burst = moving && idleFor > 0.35
-    if (!moving && !clicking) idleFor += dt
-    else idleFor = 0
+    const burst = moving && pointer.idleFor > 0.35
+    if (!moving && !clicking) pointer.idleFor += dt
+    else pointer.idleFor = 0
     const speedN = clamp01(pointer.speed / (650 * speedScale))
     const accelN = clamp01(pointer.accel / (9000 * speedScale))
     let paint = 0
@@ -1119,9 +1145,10 @@ export function createEngine(canvas: HTMLCanvasElement, params: Params): Engine 
     // The cursor's push on nearby tiles comes in fast and eases out over ~120 ms once
     // the pointer stops, leaves, or the finger lifts, so a still pointer never stirs.
     const stirTarget = (moving || clicking) && !reduceMotion ? 1 : 0
-    const tau = stirTarget > stir ? 0.03 : 0.12
-    stir += (stirTarget - stir) * (1 - Math.exp(-dt / tau))
-    if (stir < 0.001) stir = 0
+    const tau = stirTarget > pointer.stir ? 0.03 : 0.12
+    pointer.stir += (stirTarget - pointer.stir) * (1 - Math.exp(-dt / tau))
+    if (pointer.stir < 0.001) pointer.stir = 0
+    const stir = pointer.stir
     if (paint === 0 && drive === 0 && stir === 0) return null
     const sweep = sweepAt()
     return {
@@ -1136,7 +1163,7 @@ export function createEngine(canvas: HTMLCanvasElement, params: Params): Engine 
       radius: burst ? 1.5 : 1,
       vx: moving && !reduceMotion ? pointer.vx : 0,
       vy: moving && !reduceMotion ? pointer.vy : 0,
-      inkT: 0.2 + 0.68 * (sweep * 0.35 + u * 0.45 + v * 0.2),
+      inkT: 0.2 + 0.68 * (sweep * 0.35 + u * 0.45 + v * 0.2) + inkShift,
     }
   }
 
@@ -1210,22 +1237,27 @@ export function createEngine(canvas: HTMLCanvasElement, params: Params): Engine 
     updateUniforms(now)
     updateScramble()
     stepFrame(now)
-    settleVelocity(now, dt)
     const strokes: Stroke[] = []
-    const mine = userStroke(dt)
-    if (mine) strokes.push(mine)
+    for (const [id, p] of [[0, pointer] as const, ...extra]) {
+      settleVelocity(p, now, dt)
+      // Each hand starts at its own place on the palette, like the auto cursors.
+      const mine = userStroke(p, dt, id * 0.31)
+      if (mine) strokes.push(mine)
+    }
     strokes.push(...stepCursors(dt))
     stepFluid(dt, strokes)
     stepWarp(lifeDt)
     stepPresence(dt, lifeDt, strokes)
     stepCoverage()
     if (draw) stepCells()
-    prevU = pointer.x / canvas.width
-    prevV = pointer.y / canvas.height
-    hasPrev = pointer.inside && pointer.primed
-    pointer.click = 0
-    pointer.travel = 0
-    pointer.movedThisFrame = false
+    for (const p of [pointer, ...extra.values()]) {
+      p.prevU = p.x / canvas.width
+      p.prevV = p.y / canvas.height
+      p.hasPrev = p.inside && p.primed
+      p.click = 0
+      p.travel = 0
+      p.movedThisFrame = false
+    }
     if (!draw) return
     present(dt)
     frames += 1
@@ -1237,7 +1269,7 @@ export function createEngine(canvas: HTMLCanvasElement, params: Params): Engine 
   }
 
   /** Once the pointer has stopped, let its velocity fall to zero instead of keeping the last value. */
-  function settleVelocity(now: number, dt: number) {
+  function settleVelocity(pointer: Pointer, now: number, dt: number) {
     if (pointer.movedThisFrame || now - pointer.movedAt < 45) return
     const k = Math.exp(-dt / 0.08)
     pointer.vx *= k
@@ -1261,12 +1293,12 @@ export function createEngine(canvas: HTMLCanvasElement, params: Params): Engine 
     const scaleY = canvas.height / Math.max(1, rect.height)
     const x = (event.clientX - rect.left) * scaleX
     const y = (rect.bottom - event.clientY) * scaleY
-    recordPointer(click ? 'down' : 'move', x, y)
-    feedPointer(x, y, performance.now(), click, event.buttons)
+    recordPointer(0, click ? 'down' : 'move', x, y)
+    feedPointer(pointer, x, y, performance.now(), click, event.buttons)
   }
 
   /** One pointer sample in canvas pixels. */
-  function feedPointer(x: number, y: number, now: number, click: boolean, buttons: number) {
+  function feedPointer(pointer: Pointer, x: number, y: number, now: number, click: boolean, buttons: number) {
     if (!pointer.primed) {
       pointer.primed = true
       pointer.speed = 0
@@ -1550,7 +1582,7 @@ export function createEngine(canvas: HTMLCanvasElement, params: Params): Engine 
     })
   }
 
-  function releasePointer() {
+  function releasePointer(pointer: Pointer) {
     pointer.vx = 0
     pointer.vy = 0
     pointer.speed = 0
@@ -1561,14 +1593,21 @@ export function createEngine(canvas: HTMLCanvasElement, params: Params): Engine 
     pointer.primed = false
     pointer.movedAt = 0
     pointer.movedThisFrame = false
-    hasPrev = false
+    pointer.hasPrev = false
   }
 
   function onLeave() {
     if (exporting) return
-    recordPointer('leave')
+    recordPointer(0, 'leave')
     pointer.inside = false
-    releasePointer()
+    releasePointer(pointer)
+  }
+
+  /** Release every pointer: yours and any hands. Hands are forgotten. */
+  function releaseAll() {
+    releasePointer(pointer)
+    pointer.inside = false
+    extra.clear()
   }
 
   // ---- Takes: record, capture, and render frame by frame ---------------------------
@@ -1576,17 +1615,19 @@ export function createEngine(canvas: HTMLCanvasElement, params: Params): Engine 
   type Recording = Omit<Take, 'duration'> & { startedAt: number; lastParams: string }
   let recordingTake: Recording | null = null
 
-  function recordPointer(kind: 'move' | 'down' | 'up' | 'leave', x = 0, y = 0) {
+  function recordPointer(id: number, kind: 'move' | 'down' | 'up' | 'leave', x = 0, y = 0) {
     const r = recordingTake
     if (!r) return
     const t = (performance.now() - r.startedAt) / 1000
+    // Your own pointer's events carry no id, as before hands existed.
+    const tag = id === 0 ? {} : { id }
     if (kind === 'up' || kind === 'leave') {
-      r.events.push({ t, kind })
+      r.events.push({ t, kind, ...tag })
       return
     }
     const u = (x / canvas.width - frameVec.x) / Math.max(1e-6, frameVec.z - frameVec.x)
     const v = (y / canvas.height - frameVec.y) / Math.max(1e-6, frameVec.w - frameVec.y)
-    r.events.push({ t, kind, u, v })
+    r.events.push({ t, kind, u, v, ...tag })
   }
 
   /** While recording, any change to the settings is noted with its time. */
@@ -1618,8 +1659,8 @@ export function createEngine(canvas: HTMLCanvasElement, params: Params): Engine 
       cursors: cursors.map((c) => ({ ...c })),
       cursorClock,
       cursorSeed,
-      idleFor,
-      stir,
+      idleFor: pointer.idleFor,
+      stir: pointer.stir,
     }
     const map: ScreenMap = { scale: [fx, fy], offset: [frameVec.x, frameVec.y] }
     carry(rtA, state.rt, map)
@@ -1640,8 +1681,8 @@ export function createEngine(canvas: HTMLCanvasElement, params: Params): Engine 
     cursors.push(...state.cursors.map((c) => ({ ...c, prevKey: '' })))
     cursorClock = state.cursorClock
     cursorSeed = state.cursorSeed
-    idleFor = state.idleFor
-    stir = state.stir
+    pointer.idleFor = state.idleFor
+    pointer.stir = state.stir
   }
 
   function disposeState(state: SimState) {
@@ -1675,13 +1716,15 @@ export function createEngine(canvas: HTMLCanvasElement, params: Params): Engine 
       copyParams(e.params, params)
       return
     }
+    const p = pointerFor(e.id ?? 0)
     if (!('u' in e)) {
       // up or leave
-      if (e.kind === 'leave') pointer.inside = false
-      releasePointer()
+      if (e.kind === 'leave') p.inside = false
+      releasePointer(p)
       return
     }
-    feedPointer(e.u * canvas.width, e.v * canvas.height, startNow + e.t * 1000, e.kind === 'down', e.kind === 'down' ? 1 : 0)
+    // Takes store frame-relative positions; while rendering, the frame fills the canvas.
+    feedPointer(p, e.u * canvas.width, e.v * canvas.height, startNow + e.t * 1000, e.kind === 'down', e.kind === 'down' ? 1 : 0)
   }
 
   async function renderTake(take: Take, o: RenderOptions) {
@@ -1692,6 +1735,7 @@ export function createEngine(canvas: HTMLCanvasElement, params: Params): Engine 
     const liveParams = JSON.parse(JSON.stringify(params)) as Params
     const liveFrame = { cur: frame.cur.slice() as typeof frame.cur, to: frame.to.slice() as typeof frame.to }
     const livePointer = { ...pointer }
+    extra.clear()
     try {
       renderer.setPixelRatio(1)
       renderer.setSize(o.width, o.height, false)
@@ -1705,8 +1749,7 @@ export function createEngine(canvas: HTMLCanvasElement, params: Params): Engine 
       speedScale = pxScale / Math.max(0.5, take.liveDpr)
       copyParams(take.startParams, params)
       loadState(take.start)
-      releasePointer()
-      pointer.inside = false
+      releaseAll()
       const count = Math.max(1, Math.round(take.duration * o.fps))
       const step = 1000 / o.fps
       // Every frame, settling and exported alike, is one step of the same fixed clock.
@@ -1775,8 +1818,7 @@ export function createEngine(canvas: HTMLCanvasElement, params: Params): Engine 
       loadState(live)
       disposeState(live)
       Object.assign(pointer, livePointer)
-      releasePointer()
-      pointer.inside = false
+      releaseAll()
       lastTime = performance.now()
       paused = false
     }
@@ -1820,8 +1862,8 @@ export function createEngine(canvas: HTMLCanvasElement, params: Params): Engine 
   }
   const pointerUp = () => {
     if (exporting) return
-    recordPointer('up')
-    releasePointer()
+    recordPointer(0, 'up')
+    releasePointer(pointer)
   }
   const blockTouch = (event: TouchEvent) => {
     if (event.cancelable) event.preventDefault()
@@ -1963,7 +2005,7 @@ export function createEngine(canvas: HTMLCanvasElement, params: Params): Engine 
       clearTarget(prB)
       clearTarget(warpA)
       clearTarget(warpB)
-      idleFor = 1
+      pointer.idleFor = 1
     },
     startTake() {
       if (recordingTake || exporting) return
@@ -2044,6 +2086,22 @@ export function createEngine(canvas: HTMLCanvasElement, params: Params): Engine 
     },
     setFpsListener(fn) {
       fpsListener = fn
+    },
+    feedExtra(id, at) {
+      if (exporting || id < 1) return
+      const p = pointerFor(id)
+      if (!at) {
+        if (!p.inside && !p.primed) return
+        recordPointer(id, 'leave')
+        p.inside = false
+        releasePointer(p)
+        return
+      }
+      const x = (frameVec.x + at.u * (frameVec.z - frameVec.x)) * canvas.width
+      const y = (frameVec.y + (1 - at.v) * (frameVec.w - frameVec.y)) * canvas.height
+      const click = at.click === true
+      recordPointer(id, click ? 'down' : 'move', x, y)
+      feedPointer(p, x, y, performance.now(), click, click ? 1 : 0)
     },
     coverage() {
       if (simType === FloatType) {
