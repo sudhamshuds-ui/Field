@@ -107,7 +107,7 @@ function SidePanel({ actions }: { actions: Actions }) {
                 ) : (
                   <h2>{title}</h2>
                 )}
-                {extra?.()}
+                {!isFolded && extra?.()}
                 {fold && (
                   <button type="button" className="p-icon p-fold" onClick={toggle} tabIndex={-1} aria-hidden="true">
                     <ChevronUpIcon />
