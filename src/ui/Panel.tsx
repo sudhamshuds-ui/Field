@@ -61,8 +61,6 @@ function SidePanel({ actions }: { actions: Actions }) {
   const open = s.panelOpen
   // Hands needs the camera: a computer, and not inside a frame (embeds block the camera).
   const desktop = useMedia(DESKTOP_QUERY) && window.self === window.top
-  // Folded sections, this visit only.
-  const [folded, setFolded] = useState<Partial<Record<SectionId, boolean>>>({})
 
   return (
     <>
@@ -91,37 +89,17 @@ function SidePanel({ actions }: { actions: Actions }) {
           <span className="p-title">Field</span>
         </header>
 
-        {SECTIONS.filter((x) => desktop || !x.desktopOnly).map(({ id, title, extra, Body }) => {
-          const fold = id !== 'export'
-          const isFolded = fold && folded[id] === true
-          const toggle = () => setFolded((f) => ({ ...f, [id]: !f[id] }))
-          return (
-            <section key={id} className="p-section" data-folded={isFolded || undefined}>
-              <div className="p-sec-head">
-                {fold ? (
-                  <h2>
-                    <button type="button" className="p-sec-title" onClick={toggle} aria-expanded={!isFolded}>
-                      {title}
-                    </button>
-                  </h2>
-                ) : (
-                  <h2>{title}</h2>
-                )}
-                {!isFolded && extra?.()}
-                {fold && (
-                  <button type="button" className="p-icon p-fold" onClick={toggle} tabIndex={-1} aria-hidden="true">
-                    <ChevronUpIcon />
-                  </button>
-                )}
-              </div>
-              {!isFolded && (
-                <div className="p-stack">
-                  <Body actions={actions} />
-                </div>
-              )}
-            </section>
-          )
-        })}
+        {SECTIONS.filter((x) => desktop || !x.desktopOnly).map(({ id, title, extra, Body }) => (
+          <section key={id} className="p-section">
+            <div className="p-sec-head">
+              <h2>{title}</h2>
+              {extra?.()}
+            </div>
+            <div className="p-stack">
+              <Body actions={actions} />
+            </div>
+          </section>
+        ))}
 
         <footer className="p-foot">
           <button type="button" className="p-ghost" onClick={s.reset}>
@@ -799,13 +777,6 @@ function HandIcon() {
     <Svg>
       <path d="M8 13V5.5a1.5 1.5 0 0 1 3 0V12M11 11V4.5a1.5 1.5 0 0 1 3 0V12M14 11.5V6a1.5 1.5 0 0 1 3 0v7a7 7 0 0 1-7 7 6 6 0 0 1-5-2.7L3.3 14a1.5 1.5 0 0 1 2.4-1.8L8 15" />
     </Svg>
-  )
-}
-function ChevronUpIcon() {
-  return (
-    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <path d="M6 15l6-6 6 6" />
-    </svg>
   )
 }
 function ChevronLeftIcon() {

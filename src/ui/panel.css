@@ -154,25 +154,6 @@
   min-width: 0;
 }
 
-.p-sec-title {
-  display: block;
-  width: 100%;
-  height: 40px;
-  padding: 0;
-  border: 0;
-  background: none;
-  color: inherit;
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
-}
-
-.p-sec-title:focus-visible {
-  outline: none;
-  text-decoration: underline;
-  text-underline-offset: 3px;
-}
-
 .p-icon {
   display: grid;
   place-items: center;
@@ -204,18 +185,6 @@
 .p-icon:disabled {
   opacity: 0.35;
   cursor: default;
-}
-
-.p-fold svg {
-  transition: transform 200ms var(--ease-out);
-}
-
-.p-section[data-folded] .p-fold svg {
-  transform: rotate(180deg);
-}
-
-.p-section[data-folded] {
-  padding-bottom: 0;
 }
 
 .p-more[aria-expanded='true'] {
