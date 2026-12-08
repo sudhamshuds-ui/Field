@@ -1648,14 +1648,6 @@
   margin: 10px 0 0 auto;
 }
 
-.fx-preset-hint {
-  margin-left: auto;
-  padding-left: 14px;
-  color: var(--ink-3);
-  font-size: 11px;
-  white-space: nowrap;
-}
-
 /* Phone menu: the same row, larger to touch. */
 .mm-body .fx-row {
   grid-template-columns: 44px minmax(0, 1fr) 44px 44px;
@@ -1706,7 +1698,7 @@
 }
 
 .pp-menu {
-  min-width: 188px;
+  min-width: 140px;
 }
 
 .pp-check {

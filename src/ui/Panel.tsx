@@ -538,11 +538,7 @@ function EffectsExtra() {
       <PresetPicker
         label="Effects preset"
         status={effectStatus(effects, base)}
-        items={EFFECT_PRESETS.map((p) => ({
-          id: p.id,
-          name: p.name,
-          hint: p.layers().length ? p.layers().map((l) => effectDef(l.type).name).join(' · ') : 'No effects',
-        }))}
+        items={EFFECT_PRESETS.map((p) => ({ id: p.id, name: p.name }))}
         onPick={(id) => {
           const p = EFFECT_PRESETS.find((x) => x.id === id)
           if (p) set({ effects: p.layers(), effectPreset: p.id })
@@ -601,7 +597,7 @@ function effectStatus(effects: EffectLayer[], base: string | null): PresetStatus
 function PresetPicker(props: {
   label: string
   status: PresetStatus
-  items: { id: string; name: string; hint?: string; chip?: string }[]
+  items: { id: string; name: string; chip?: string }[]
   onPick: (id: string) => void
 }) {
   const { status } = props
@@ -628,7 +624,6 @@ function PresetPicker(props: {
                 </span>
                 {p.chip && <span className="p-menu-chip" style={{ background: p.chip }} />}
                 {p.name}
-                {p.hint && <span className="fx-preset-hint">{p.hint}</span>}
               </Menu.Item>
             ))}
           </Menu.Popup>
