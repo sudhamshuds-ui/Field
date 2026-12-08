@@ -204,7 +204,6 @@ function HandsBody() {
           </Switch.Root>
         </span>
       </div>
-      {h.status === 'running' && <p className="p-note">Point to paint, pinch for a ripple, make a fist to lift.</p>}
     </>
   )
 }
